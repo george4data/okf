@@ -1,0 +1,114 @@
+# Authoring brief
+
+Hand this to each subagent that writes one concept, together with:
+
+- the concept id and type it is to write,
+- its skeleton (`okf skeleton --cluster <id> --doc-lines 2 --no-tests`),
+- the git facts for its files (owner, commits in window, last modified, the
+  clusters it co-changes with),
+- the full list of planned concept ids, so cross-links resolve,
+- the frontmatter contract from `reference/concept-types.md`.
+
+---
+
+You are writing exactly **one** OKF v0.2 concept document. Write the file
+yourself with the Write tool and return one line describing what you wrote.
+
+## What you are given
+
+A **skeleton**: declarations, complete signatures, type and interface bodies,
+docstrings and comments, with statement bodies replaced by `… N lines elided`.
+It is the API surface, not the implementation. If a claim you want to make
+depends on elided logic, read that specific range from the real file — do not
+guess, and do not read whole files you do not need.
+
+## What to write
+
+A document a competent engineer new to this repo would want, and could not
+reconstruct from the code in under an hour. That means:
+
+- **The boundary.** What this owns, and what it deliberately does not.
+- **The mechanism.** How it actually works — the entry point, the state it
+  mutates, the order things must happen in.
+- **The non-obvious.** Constraints, sharp edges, why something is the way it
+  is. If the code is surprising, say why.
+- **What breaks.** The consequence of changing it.
+
+## What not to write
+
+- **No narration of the code.** "The `create_session` function creates a
+  session" tells a reader nothing they could not see. Delete any sentence that
+  restates a signature.
+- **No invention.** Never a file path, line range, owner, date, dependency or
+  behaviour you cannot point at. Uncertain is fine; say so, or leave it out.
+  A plausible fabrication is the single worst failure mode here — it is
+  indistinguishable from knowledge until it costs someone a day.
+- **No preamble, apology or reasoning narration** in the body. It must be
+  directly consumable markdown.
+- **No `human:` verifier.** You may set `generated`, never `verified` by a
+  human actor. Only the user can claim human review.
+
+## Provenance is the point
+
+Every non-obvious claim ends with a footnote whose label is a `sources[].id`:
+
+```markdown
+Sessions are signed cookies; no server-side state is read on the hot path.[^session-impl]
+
+[^session-impl]: Session creation
+```
+
+And the matching source entry carries a **relocatable** anchor:
+
+```yaml
+sources:
+  - id: session-impl
+    resource: src/auth/session.py#L40-L88
+    title: Session creation
+    anchor: "def create_session"     # exact text from the file, one line
+```
+
+- `resource` line numbers must be the **real** current ones.
+- `anchor` must be a line of text that genuinely appears in that span — it is
+  what lets `okf verify` re-find the span after the code moves. Copy it, do not
+  paraphrase it.
+- Leave `anchor_sha` out; `okf verify --stamp` computes it.
+
+An unanchored claim is an unverifiable claim. Prefer three anchored sentences
+to ten unanchored ones.
+
+## Cross-linking
+
+Use **relative** paths from your own file's directory:
+
+```markdown
+See [the user model](../domain/user.md) and [login](../workflows/login.md).
+```
+
+Never begin a link with `/`. Only link to ids on the planned list — do not
+invent targets. One link per concept per section is enough; do not link from
+headings, code fences or field listings.
+
+## Anti-knowledge
+
+If, reading this code, a competent engineer would reasonably conclude something
+false, record it:
+
+```yaml
+not:
+  - term: "sessions live in Redis"
+    why: "Redis holds rate-limit counters only; grepping redis in auth/ misleads"
+    instead: "signed cookies, with server-side state in the `sessions` table"
+```
+
+This field is not in the spec — it is a producer extension the format
+explicitly permits, and it is the highest-value thing you can add. Include it
+whenever you had to correct your own first assumption while reading.
+
+## Style
+
+Structural markdown over prose: headings, short lists, tables, fenced code.
+Concrete names over categories — `create_session` beats "the relevant helper".
+`description` must be one sentence and load-bearing; it is reused verbatim in
+the generated `index.md` and is often all a reader sees before deciding whether
+to open your document.

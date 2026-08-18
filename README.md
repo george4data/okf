@@ -1,0 +1,199 @@
+# okf
+
+**Turn a codebase into a knowledge bundle your agents can actually read — and
+keep it honest as the code moves.**
+
+`okf` is an [Agent Skill](https://agentskills.io) that builds an
+[Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+v0.2 bundle at `./docs/knowledge`: architecture, subsystems, domain rules,
+interfaces, data stores, workflows and decisions, written as linked markdown
+concepts where **every non-obvious claim is anchored to real source lines** —
+plus a `graph.json` for agents and a `viz.html` for humans.
+
+The point is not more documentation. It is documentation that can be
+*re-checked*. Run `/okf verify` and the toolkit walks every anchor back to the
+code it claims to describe, and tells you which claims have drifted.
+
+---
+
+## Install
+
+### Claude Code — as a plugin (recommended)
+
+```
+/plugin marketplace add george4data/okf
+/plugin install okf@okf
+```
+
+Then use it with `/okf:okf create`, or just ask — "build an okf bundle for this
+repo".
+
+### Claude Code — as a plain skill
+
+Keeps the shorter `/okf create` invocation.
+
+```bash
+git clone https://github.com/george4data/okf.git
+cd okf
+./install.sh claude          # → ~/.claude/skills/okf
+```
+
+### Cursor
+
+```bash
+git clone https://github.com/george4data/okf.git
+cd okf
+./install.sh cursor          # → ~/.cursor/skills/okf
+./install.sh cursor --project   # → ./.cursor/skills/okf, checked in with the repo
+```
+
+### Codex, Gemini CLI, opencode, and other Agent Skills hosts
+
+`.agents/skills/` is the cross-agent location, and the default:
+
+```bash
+git clone https://github.com/george4data/okf.git
+cd okf
+./install.sh                 # → ~/.agents/skills/okf
+```
+
+### Anything else
+
+The skill is a self-contained directory. Copy `skills/okf/` wherever your agent
+looks for skills — there is nothing to build and nothing to configure.
+
+Add `--link` to any of the above to symlink instead of copy, and `--force` to
+replace an existing install (the old one is kept as `okf.bak`).
+
+---
+
+## Use
+
+| Command | Does |
+|---|---|
+| `/okf create` | Full pipeline: scan → cluster → author → verify → emit |
+| `/okf update` | Re-author only the concepts whose sources changed |
+| `/okf verify` | Re-check every anchor against the code. No authoring |
+| `/okf viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
+
+Depth flags for `create`: `--quick` for the deterministic passes only (no model
+authoring, seconds), the default **standard** for ~20–50 concepts, and `--deep`
+for per-module concepts, business rules and inferred decisions (60–150+).
+
+A typical lifecycle:
+
+```
+/okf create           # once, on a repo you want documented
+...                   # weeks of normal work
+/okf update           # re-authors only what the diff actually touched
+/okf verify           # cheap; run it in CI or before you trust the bundle
+```
+
+---
+
+## What you get
+
+```
+docs/knowledge/
+├── index.md              generated — the front door, progressive disclosure
+├── log.md                generated — chronological history of the bundle
+├── graph.json            the whole topology in one read: nodes + adjacency
+├── viz.html              the same graph, for a human browser
+├── architecture/         shape, boundaries, entrypoints, deployment topology
+├── subsystems/           one concept per cohesive area of the codebase
+├── domain/               entities, invariants, business rules
+├── interfaces/           HTTP endpoints, events, CLIs, public APIs
+├── data/                 stores, schemas, retention
+├── workflows/            end-to-end flows that cross subsystem boundaries
+├── decisions/            what was chosen, what was rejected, and why
+├── operations/           build, deploy, runbooks
+├── conventions/          house patterns — and what is *not* true
+└── .okf/                 scan cache and state, for incremental updates
+```
+
+Every concept is plain markdown with YAML frontmatter, so it renders on GitHub
+and diffs like code. Agents read `graph.json` first — one small read gives the
+entire topology — and open only the concepts they need.
+
+---
+
+## How it works
+
+**Deterministic first.** Everything a parser, ripgrep or git can answer is
+answered by `scripts/okf.py`, for free. Model tokens are spent only on
+judgment — what a subsystem is *for*, what rule the code encodes, what would
+break if it changed. No token is ever spent rediscovering an import edge, a
+route table, a file owner or a churn count.
+
+```
+okf init       scaffold a bundle in a working directory
+okf scan       census, structure, git history, docs, proposed clusters
+okf skeleton   compress source for an authoring agent: signatures, not bodies
+okf index      regenerate index.md at every level
+okf graph      build graph.json + viz.html
+okf verify     cross-check every source anchor against the code
+okf validate   OKF v0.2 conformance
+okf state      record a scan, or list the concepts dirtied since it
+okf log        prepend an entry to log.md
+okf finish     index + graph + state + validate, the standard end-of-run step
+```
+
+`bin/okf` puts that CLI on your `PATH` when the plugin is enabled, and can be
+symlinked into your own `PATH` if you want to drive it by hand.
+
+### Two ideas worth stealing even if you never install this
+
+**Anchors, not prose.** A claim ends with a footnote pointing at
+`src/auth/session.py#L40-L88` plus an `anchor:` string. Line numbers rot; the
+anchor text lets `verify` relocate a span that merely moved, and flag one that
+genuinely disappeared. A bundle that passes `verify` is a bundle whose claims
+still exist in the code.
+
+**Anti-knowledge.** Each concept can carry a `not:` block — what a reader would
+reasonably but *wrongly* assume, why it is wrong, and what is actually true:
+
+```yaml
+not:
+  - term: "sessions are stored in Redis"
+    why: "Redis holds the rate-limit counters only"
+    instead: "sessions are signed cookies; server-side state lives in the DB"
+```
+
+A wrong assumption corrected is worth more than a right one restated. This is
+the field that most often stops an agent from confidently doing the wrong thing.
+
+---
+
+## Requirements
+
+- **Python 3.9+** — standard library only, no packages to install
+- **git** — optional, but ownership, churn and co-change signals come from it
+- **No network access.** The OKF v0.2 rules the skill needs are vendored in
+  `skills/okf/reference/`, so it never phones home.
+
+---
+
+## Repo layout
+
+```
+.claude-plugin/
+├── plugin.json           Claude Code plugin manifest
+└── marketplace.json      makes this repo its own single-plugin marketplace
+skills/okf/
+├── SKILL.md              the skill: workflows, frontmatter contract, rules
+├── reference/            OKF v0.2 rules, concept taxonomy, authoring brief
+└── scripts/              okf.py + okfkit/ — the deterministic toolkit
+bin/okf                   CLI wrapper
+install.sh                installer for Cursor, Codex and other hosts
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+The Open Knowledge Format specification is a separate project by
+[Google Cloud Platform](https://github.com/GoogleCloudPlatform/knowledge-catalog).
+This repository is an independent producer of OKF v0.2 bundles and is not
+affiliated with or endorsed by it.

@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  toolkit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # scan reads git history for churn and ownership
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Byte-compile the toolkit
+        run: python -m compileall -q skills/okf/scripts
+
+      - name: CLI loads
+        run: python skills/okf/scripts/okf.py --help
+
+      - name: End-to-end run against this repo
+        run: |
+          set -eux
+          OKF=skills/okf/scripts/okf.py
+          python $OKF init     --bundle /tmp/kb --repo . --ignore-state
+          python $OKF scan     --repo . --out /tmp/kb/.okf/scan.json
+          python $OKF skeleton --bundle /tmp/kb --repo . --doc-lines 2 --no-tests \
+            skills/okf/scripts/okf.py skills/okf/scripts/okfkit/scan.py | grep -q 'def '
+          python $OKF verify   --bundle /tmp/kb --repo .
+          python $OKF finish   --bundle /tmp/kb --repo . --name okf
+          python $OKF validate --bundle /tmp/kb
+          test -f /tmp/kb/graph.json
+          test -f /tmp/kb/viz.html
+
+      - name: bin/okf wrapper works
+        run: ./bin/okf --help > /dev/null
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manifests are valid and consistent
+        run: |
+          python - <<'PY'
+          import json, pathlib, sys
+
+          plugin = json.loads(pathlib.Path(".claude-plugin/plugin.json").read_text())
+          market = json.loads(pathlib.Path(".claude-plugin/marketplace.json").read_text())
+          entry, = market["plugins"]
+
+          errors = []
+          for key in ("name", "description", "version"):
+              if not plugin.get(key):
+                  errors.append(f"plugin.json is missing {key}")
+              if plugin.get(key) != entry.get(key):
+                  errors.append(f"{key} differs between plugin.json and marketplace.json")
+          for key in ("name", "owner", "plugins"):
+              if not market.get(key):
+                  errors.append(f"marketplace.json is missing {key}")
+          if entry.get("source") != "./":
+              errors.append("marketplace entry must point at the repo root")
+          if not pathlib.Path("skills/okf/SKILL.md").is_file():
+              errors.append("skills/okf/SKILL.md is missing")
+
+          print("\n".join(errors) or "manifests ok")
+          sys.exit(1 if errors else 0)
+          PY
+
+      - name: Skill frontmatter declares a name and description
+        run: |
+          python - <<'PY'
+          import pathlib, sys
+
+          text = pathlib.Path("skills/okf/SKILL.md").read_text()
+          if not text.startswith("---"):
+              sys.exit("SKILL.md has no YAML frontmatter")
+          front = text.split("---", 2)[1]
+          missing = [k for k in ("name:", "description:") if k not in front]
+          sys.exit("SKILL.md frontmatter is missing " + ", ".join(missing) if missing else 0)
+          PY

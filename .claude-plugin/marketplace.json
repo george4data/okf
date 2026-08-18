@@ -1,0 +1,39 @@
+{
+  "name": "okf",
+  "description": "Knowledge tooling for codebases: the okf plugin builds and maintains OKF v0.2 knowledge bundles.",
+  "owner": {
+    "name": "George Pulinattu",
+    "url": "https://github.com/george4data"
+  },
+  "plugins": [
+    {
+      "name": "okf",
+      "description": "Build and maintain an Open Knowledge Format (OKF v0.2) knowledge bundle for any codebase — architecture, subsystems, domain rules, interfaces, data, workflows and decisions as linked markdown concepts with provenance anchored to real source lines, plus a graph.json for agents and a viz.html for humans.",
+      "version": "0.1.0",
+      "author": {
+        "name": "George Pulinattu",
+        "url": "https://github.com/george4data"
+      },
+      "homepage": "https://github.com/george4data/okf",
+      "repository": "https://github.com/george4data/okf",
+      "license": "MIT",
+      "keywords": [
+        "okf",
+        "knowledge-graph",
+        "documentation",
+        "codebase-understanding",
+        "provenance",
+        "agent-context",
+        "onboarding"
+      ],
+      "source": "./",
+      "category": "documentation",
+      "tags": [
+        "knowledge-graph",
+        "documentation",
+        "codebase-understanding",
+        "agents"
+      ]
+    }
+  ]
+}

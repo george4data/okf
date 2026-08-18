@@ -1,0 +1,20 @@
+#!/bin/sh
+# okf — run the deterministic toolkit from any directory.
+#
+# Claude Code puts this on the Bash tool's PATH while the plugin is enabled.
+# It is also safe to symlink into your own PATH: the symlink chain is resolved
+# before the sibling skills/ directory is located.
+set -e
+
+target=$0
+while [ -L "$target" ]; do
+  dir=$(cd -P "$(dirname "$target")" && pwd)
+  target=$(readlink "$target")
+  case $target in
+    /*) ;;
+    *) target="$dir/$target" ;;
+  esac
+done
+here=$(cd -P "$(dirname "$target")" && pwd)
+
+exec python3 "$here/../skills/okf/scripts/okf.py" "$@"

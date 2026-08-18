@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""okf — deterministic tooling for building and maintaining an OKF v0.2 bundle
+from a codebase.
+
+Every subcommand here is mechanical: no model, no network, no tokens. The
+authoring pass that writes concept prose is the agent's job; everything a
+regex, a parser or git can answer is answered here instead.
+
+  okf init      scaffold a bundle in a working directory
+  okf scan      passes 0-4: census, structure, git history, docs, clusters
+  okf skeleton  compress source files for an authoring agent to read
+  okf index     regenerate index.md at every level (§8)
+  okf graph     build graph.json + viz.html
+  okf verify    cross-check source anchors against the code (§5.2)
+  okf validate  conformance check (§11)
+  okf state     record a scan / list concepts dirtied since it
+  okf log       prepend an entry to log.md (§9)
+  okf finish    index + graph + state, the standard end-of-run step
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from okfkit import graph as graph_mod          # noqa: E402
+from okfkit import index as index_mod          # noqa: E402
+from okfkit import scan as scan_mod            # noqa: E402
+from okfkit import skeleton as skel_mod        # noqa: E402
+from okfkit import state as state_mod          # noqa: E402
+from okfkit import verify as verify_mod        # noqa: E402
+from okfkit.document import utc_now            # noqa: E402
+
+DEFAULT_BUNDLE = "docs/knowledge"
+
+LAYOUT = [
+    ("architecture", "System shape, boundaries, entrypoints, deployment topology"),
+    ("subsystems", "One concept per cohesive area of the codebase"),
+    ("domain", "Entities, invariants, business rules and vocabulary"),
+    ("interfaces", "HTTP endpoints, events, CLIs, public APIs"),
+    ("data", "Stores, schemas, migrations, retention"),
+    ("workflows", "End-to-end flows that cross subsystem boundaries"),
+    ("decisions", "Architecture decisions and the reasoning behind them"),
+    ("operations", "Build, deploy, runbooks, on-call procedures"),
+    ("conventions", "House patterns, and the anti-knowledge of what is NOT true"),
+    ("computations", "Attested Computations: sanctioned formulas and queries"),
+    ("references", "Mirrored external material and vendor documentation"),
+]
+
+ROOT_INDEX = """---
+okf_version: "0.2"
+---
+
+# Subdirectories
+"""
+
+LOG_TEMPLATE = """# Bundle history
+
+## {date}
+
+- **Initialization**: Bundle scaffolded by `okf-skill/0.1` for `{repo}`.
+"""
+
+
+def _out(data, as_json: bool, text: str = "") -> None:
+    if as_json:
+        json.dump(data, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+    else:
+        print(text or json.dumps(data, indent=2, default=str))
+
+
+# --------------------------------------------------------------------------
+
+def cmd_init(a: argparse.Namespace) -> int:
+    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / state_mod.STATE_DIR).mkdir(exist_ok=True)
+
+    created = []
+    idx = bundle / "index.md"
+    if not idx.exists():
+        idx.write_text(ROOT_INDEX, encoding="utf-8")
+        created.append(str(idx))
+    log = bundle / "log.md"
+    if not log.exists():
+        log.write_text(LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name),
+                       encoding="utf-8")
+        created.append(str(log))
+
+    gitignore = bundle / state_mod.STATE_DIR / ".gitignore"
+    if a.ignore_state and not gitignore.exists():
+        gitignore.write_text("scan.json\n", encoding="utf-8")
+        created.append(str(gitignore))
+
+    print(f"bundle root : {bundle.resolve()}")
+    print(f"repo root   : {repo}")
+    print(f"created     : {', '.join(created) or '(nothing new)'}")
+    print("\nsuggested layout (directories are created as concepts land in them):")
+    for name, purpose in LAYOUT:
+        print(f"  {name:<14} {purpose}")
+    return 0
+
+
+def cmd_scan(a: argparse.Namespace) -> int:
+    repo = Path(a.repo).resolve()
+    result = scan_mod.run(repo, days=a.days)
+    if a.out:
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+        print(f"scan written to {out}")
+    if a.json:
+        _out(result, True)
+    else:
+        print(scan_mod.summary(result))
+    return 0
+
+
+def cmd_skeleton(a: argparse.Namespace) -> int:
+    repo = Path(a.repo).resolve()
+    paths = list(a.paths)
+
+    if a.cluster:
+        scan_file = Path(a.scan) if a.scan else Path(a.bundle) / ".okf" / "scan.json"
+        if not scan_file.exists():
+            print(f"error: {scan_file} not found; run `okf scan --out {scan_file}` first",
+                  file=sys.stderr)
+            return 2
+        data = json.loads(scan_file.read_text(encoding="utf-8"))
+        match = [c for c in data["clusters"]["clusters"] if c["id"] == a.cluster]
+        if not match:
+            ids = ", ".join(c["id"] for c in data["clusters"]["clusters"])
+            print(f"error: no cluster `{a.cluster}`. available: {ids}", file=sys.stderr)
+            return 2
+        paths = match[0]["files"]
+
+    if not paths:
+        print("error: give paths, or --cluster with a scan file", file=sys.stderr)
+        return 2
+
+    if a.no_tests:
+        paths = [p for p in paths if not scan_mod.is_test(p)]
+
+    sys.stdout.write(skel_mod.render(repo, paths, keep_depth=a.keep_depth,
+                                     max_lines=a.max_lines, doc_lines=a.doc_lines))
+    return 0
+
+
+def cmd_index(a: argparse.Namespace) -> int:
+    written = index_mod.regenerate(Path(a.bundle))
+    _out({"written": written}, a.json,
+         f"regenerated {len(written)} index.md file(s):\n  " + "\n  ".join(written))
+    return 0
+
+
+def cmd_graph(a: argparse.Namespace) -> int:
+    scan_data = None
+    scan_file = Path(a.scan) if a.scan else Path(a.bundle) / ".okf" / "scan.json"
+    if scan_file.exists():
+        try:
+            scan_data = json.loads(scan_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            scan_data = None
+
+    stats = graph_mod.write(Path(a.bundle), name=a.name, scan=scan_data)
+    text = (f"graph.json  {stats['graph_json']}\n"
+            f"viz.html    {stats['viz_html']}\n"
+            f"concepts    {stats['concepts']}\n"
+            f"edges       {stats['edges']}  {stats['edges_by_kind']}\n"
+            f"orphans     {stats['orphans']}\n"
+            f"unresolved  {stats['unresolved_links']}\n"
+            f"trust       {stats['trust']}\n"
+            f"stale       {stats['stale']}")
+    _out(stats, a.json, text)
+    return 0
+
+
+def cmd_verify(a: argparse.Namespace) -> int:
+    report = verify_mod.verify(Path(a.bundle), Path(a.repo).resolve(), stamp=a.stamp)
+    if a.json:
+        _out(report, True)
+        return 0
+    print(f"checked {report['concepts']} concepts against {report['repo']}")
+    for state, n in sorted(report["by_state"].items()):
+        print(f"  {state:<12} {n}")
+    problems = [r for r in report["results"] if r["state"] in ("failed", "relocated")]
+    for r in problems[:40]:
+        print(f"\n{r['concept']}  [{r['state']}]")
+        for c in r["sources"]:
+            if c["verdict"] not in ("ok", "external"):
+                print(f"    {c['verdict']:<11} {c['resource']} — {c['detail']}")
+    if a.stamp:
+        print(f"\nstamped {len(report['stamped'])} concept(s) as "
+              f"{verify_mod.VERIFIER}; rewrote {len(report['relocated'])} anchor(s)")
+    return 1 if report["by_state"].get("failed") else 0
+
+
+def cmd_validate(a: argparse.Namespace) -> int:
+    report = verify_mod.validate(Path(a.bundle))
+    if a.json:
+        _out(report, True)
+        return 0 if report["conformant"] else 1
+    print(f"{report['concepts']} concepts — "
+          f"{'CONFORMANT' if report['conformant'] else 'NOT CONFORMANT'} with OKF v0.2")
+    for e in report["errors"]:
+        print(f"  ERROR  {e['file']}: {e['error']}")
+    if a.warnings:
+        for w in report["warnings"]:
+            print(f"  warn   {w['file']}: {w['warning']}")
+    elif report["warnings"]:
+        print(f"  ({len(report['warnings'])} warnings; pass --warnings to see them)")
+    return 0 if report["conformant"] else 1
+
+
+def cmd_state(a: argparse.Namespace) -> int:
+    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
+    if a.action == "record":
+        scan_file = bundle / ".okf" / "scan.json"
+        scan_data = None
+        if scan_file.exists():
+            try:
+                scan_data = json.loads(scan_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+        st = state_mod.record(bundle, repo, scan=scan_data, note=a.note)
+        _out(st, a.json,
+             f"recorded {len(st['concepts'])} concepts, "
+             f"{len(st['hashes'])} tracked files @ {st['last_scan']['commit'][:8] or 'no-git'}")
+        return 0
+
+    d = state_mod.dirty(bundle, repo)
+    if a.json:
+        _out(d, True)
+        return 0
+    if not d.get("initialized"):
+        print(d["reason"])
+        return 2
+    print(f"last scan   {d['last_commit'][:8] or '(no git)'}  →  head {d['head_commit'][:8] or '(no git)'}")
+    print(f"changed     {d['changed_files']} files "
+          f"(+{d['added_files']} added, -{d['removed_files']} removed)")
+    print(f"\naffected concepts ({len(d['affected_concepts'])}) — re-author these:")
+    for cid, files in sorted(d["affected_concepts"].items()):
+        print(f"  {cid}")
+        for f in files[:6]:
+            print(f"      {f}")
+        if len(files) > 6:
+            print(f"      … {len(files) - 6} more")
+    if d["orphaned_concepts"]:
+        print(f"\norphaned concepts ({len(d['orphaned_concepts'])}) — sources gone, "
+              f"consider status: deprecated:")
+        for cid, files in sorted(d["orphaned_concepts"].items()):
+            print(f"  {cid}  ({', '.join(files[:3])})")
+    if d["unclaimed_new_files"]:
+        print(f"\nnew files no concept claims ({len(d['unclaimed_new_files'])}):")
+        for f in d["unclaimed_new_files"][:20]:
+            print(f"  {f}")
+    return 0
+
+
+def cmd_log(a: argparse.Namespace) -> int:
+    log = Path(a.bundle) / "log.md"
+    today = utc_now()[:10]
+    entry = f"- **{a.kind}**: {a.message}"
+
+    if not log.exists():
+        log.write_text(f"# Bundle history\n\n## {today}\n\n{entry}\n", encoding="utf-8")
+        print(f"created {log}")
+        return 0
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    heading = f"## {today}"
+    if heading in lines:
+        i = lines.index(heading)
+        j = i + 1
+        while j < len(lines) and not lines[j].startswith("## "):
+            j += 1
+        while j > i + 1 and not lines[j - 1].strip():
+            j -= 1
+        lines.insert(j, entry)
+    else:
+        # newest first: insert above the first existing date heading
+        i = next((k for k, ln in enumerate(lines) if ln.startswith("## ")), len(lines))
+        lines[i:i] = [heading, "", entry, ""]
+    log.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    print(f"logged to {log}: {entry}")
+    return 0
+
+
+def cmd_finish(a: argparse.Namespace) -> int:
+    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
+    written = index_mod.regenerate(bundle)
+    print(f"indexes     {len(written)} regenerated")
+
+    scan_file = bundle / ".okf" / "scan.json"
+    scan_data = None
+    if scan_file.exists():
+        try:
+            scan_data = json.loads(scan_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    stats = graph_mod.write(bundle, name=a.name, scan=scan_data)
+    print(f"graph       {stats['concepts']} concepts, {stats['edges']} edges "
+          f"{stats['edges_by_kind']}, {stats['orphans']} orphans")
+    if stats["orphans"]:
+        print("            ^ orphans are concepts nothing links to and that link "
+              "nowhere; usually a missing cross-link, not a real island")
+
+    st = state_mod.record(bundle, repo, scan=scan_data)
+    print(f"state       {len(st['concepts'])} concepts, {len(st['hashes'])} tracked files")
+
+    report = verify_mod.validate(bundle)
+    print(f"conformance {'OK' if report['conformant'] else 'FAILED'} "
+          f"({len(report['errors'])} errors, {len(report['warnings'])} warnings)")
+    for e in report["errors"][:20]:
+        print(f"  ERROR  {e['file']}: {e['error']}")
+    return 0 if report["conformant"] else 1
+
+
+# --------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="okf", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp, bundle=True, repo=True):
+        if bundle:
+            sp.add_argument("--bundle", default=DEFAULT_BUNDLE,
+                            help=f"bundle root (default: {DEFAULT_BUNDLE})")
+        if repo:
+            sp.add_argument("--repo", default=".", help="codebase root (default: .)")
+        sp.add_argument("--json", action="store_true", help="emit JSON")
+
+    sp = sub.add_parser("init", help="scaffold a bundle")
+    common(sp)
+    sp.add_argument("--ignore-state", action="store_true",
+                    help="write .okf/.gitignore so scan.json stays out of git")
+    sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("scan", help="passes 0-4, deterministic")
+    common(sp, bundle=False)
+    sp.add_argument("--out", help="write full scan JSON here "
+                                  "(convention: <bundle>/.okf/scan.json)")
+    sp.add_argument("--days", type=int, default=scan_mod.DEFAULT_HISTORY_DAYS,
+                    help="git history window in days")
+    sp.set_defaults(func=cmd_scan)
+
+    sp = sub.add_parser("skeleton", help="compress sources for an authoring agent")
+    common(sp)
+    sp.add_argument("paths", nargs="*", help="repo-relative paths")
+    sp.add_argument("--cluster", help="render a cluster id from the scan file")
+    sp.add_argument("--scan", help="scan JSON path (default <bundle>/.okf/scan.json)")
+    sp.add_argument("--keep-depth", type=int, default=0,
+                    help="indent depth kept verbatim (default 0 = declarations only)")
+    sp.add_argument("--doc-lines", type=int, default=0,
+                    help="keep only N leading lines of each docstring (0 = all)")
+    sp.add_argument("--max-lines", type=int, default=400, help="cap per file")
+    sp.add_argument("--no-tests", action="store_true", help="drop test files")
+    sp.set_defaults(func=cmd_skeleton)
+
+    sp = sub.add_parser("index", help="regenerate index.md everywhere (§8)")
+    common(sp, repo=False)
+    sp.set_defaults(func=cmd_index)
+
+    sp = sub.add_parser("graph", help="build graph.json + viz.html")
+    common(sp, repo=False)
+    sp.add_argument("--name", help="display name (default: bundle dir name)")
+    sp.add_argument("--scan", help="scan JSON, for depends_on edges")
+    sp.set_defaults(func=cmd_graph)
+
+    sp = sub.add_parser("verify", help="cross-check source anchors against code")
+    common(sp)
+    sp.add_argument("--stamp", action="store_true",
+                    help="record process:okf-verify on clean concepts and "
+                         "rewrite anchors that merely moved")
+    sp.set_defaults(func=cmd_verify)
+
+    sp = sub.add_parser("validate", help="OKF v0.2 conformance (§11)")
+    common(sp, repo=False)
+    sp.add_argument("--warnings", action="store_true", help="show warnings too")
+    sp.set_defaults(func=cmd_validate)
+
+    sp = sub.add_parser("state", help="record a scan, or list dirty concepts")
+    sp.add_argument("action", choices=["record", "dirty"])
+    common(sp)
+    sp.add_argument("--note", default="", help="note stored with the state")
+    sp.set_defaults(func=cmd_state)
+
+    sp = sub.add_parser("log", help="prepend an entry to log.md (§9)")
+    common(sp, repo=False)
+    sp.add_argument("--kind", default="Update",
+                    help="Creation | Update | Deprecation | Verification")
+    sp.add_argument("--message", required=True)
+    sp.set_defaults(func=cmd_log)
+
+    sp = sub.add_parser("finish", help="index + graph + state + validate")
+    common(sp)
+    sp.add_argument("--name", help="display name for the graph")
+    sp.set_defaults(func=cmd_finish)
+
+    a = p.parse_args(argv)
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
