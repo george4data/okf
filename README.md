@@ -21,19 +21,27 @@ code it claims to describe, and tells you which claims have drifted.
 
 ## Install
 
+For the installer commands below, choose one scope:
+
+- **User-wide (all projects):** omit `--project`; installs under your home directory.
+- **Project-only:** add `--project`; installs under the current working directory.
+  Run it from the target project's root. If the installer is in another checkout,
+  use `/absolute/path/to/okf-skill/install.sh <host> --project`.
+
 ### Codex
 
 From this checkout, install the self-contained skill:
 
 ```bash
-./install.sh codex           # ~/.agents/skills/okf
+./install.sh codex             # User-wide → ~/.agents/skills/okf
+./install.sh codex --project   # Project-only → ./.agents/skills/okf
+
 # Or use a symlink during skill development:
 ./install.sh codex --link
 ```
 
 Choose one installation method. Add `--force` only to replace an existing
-install (the installer backs it up). To scope it to another project, run
-`/absolute/path/to/okf-skill/install.sh codex --project` from that project's root.
+install (the installer backs it up).
 Codex discovers `.agents/skills`; restart if it does not appear. See the
 [official skills guide](https://learn.chatgpt.com/docs/build-skills).
 
@@ -67,7 +75,8 @@ Keeps the shorter `/okf create` invocation.
 ```bash
 git clone https://github.com/george4data/okf.git
 cd okf
-./install.sh claude          # → ~/.claude/skills/okf
+./install.sh claude             # User-wide → ~/.claude/skills/okf
+./install.sh claude --project   # Project-only → ./.claude/skills/okf
 ```
 
 ### Cursor
@@ -75,18 +84,19 @@ cd okf
 ```bash
 git clone https://github.com/george4data/okf.git
 cd okf
-./install.sh cursor          # → ~/.cursor/skills/okf
-./install.sh cursor --project   # → ./.cursor/skills/okf, checked in with the repo
+./install.sh cursor             # User-wide → ~/.cursor/skills/okf
+./install.sh cursor --project   # Project-only → ./.cursor/skills/okf
 ```
 
-### Codex, Gemini CLI, opencode, and other Agent Skills hosts
+### Gemini CLI, opencode, and other Agent Skills hosts
 
 `.agents/skills/` is the cross-agent location, and the default:
 
 ```bash
 git clone https://github.com/george4data/okf.git
 cd okf
-./install.sh                 # → ~/.agents/skills/okf
+./install.sh             # User-wide → ~/.agents/skills/okf
+./install.sh --project   # Project-only → ./.agents/skills/okf
 ```
 
 ### Anything else
