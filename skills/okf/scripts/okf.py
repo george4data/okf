@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from okfkit import context as context_mod
 from okfkit import graph as graph_mod          # noqa: E402
 from okfkit import index as index_mod          # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
@@ -323,6 +324,18 @@ def cmd_finish(a: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------------
 
+def cmd_context(a: argparse.Namespace) -> int:
+    try:
+        result = context_mod.pack(Path(a.bundle), a.query, limit=a.limit,
+                                  max_chars=a.max_chars,
+                                  include_deprecated=a.include_deprecated)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    _out(result, True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="okf", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -372,6 +385,15 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--name", help="display name (default: bundle dir name)")
     sp.add_argument("--scan", help="scan JSON, for depends_on edges")
     sp.set_defaults(func=cmd_graph)
+
+    sp = sub.add_parser("context", help="retrieve complete concepts as context JSON")
+    common(sp, repo=False)
+    sp.add_argument("--query", required=True)
+    sp.add_argument("--limit", type=int, default=8)
+    sp.add_argument("--max-chars", type=int, default=24000,
+                    help="source Markdown character budget; excludes JSON envelope")
+    sp.add_argument("--include-deprecated", action="store_true")
+    sp.set_defaults(func=cmd_context)
 
     sp = sub.add_parser("verify", help="cross-check source anchors against code")
     common(sp)

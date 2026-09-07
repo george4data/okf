@@ -14,7 +14,7 @@ Hosts (installed to $HOME by default, or ./ with --project):
   agents    .agents/skills/okf    cross-agent default: Cursor, Codex, Gemini CLI, opencode
   claude    .claude/skills/okf    Claude Code, Claude Desktop
   cursor    .cursor/skills/okf    Cursor
-  codex     .codex/skills/okf     Codex CLI
+  codex     .agents/skills/okf    Codex
   <path>    a directory of your choosing; the skill lands at <path>/okf
 
 Options:
@@ -45,7 +45,7 @@ case $host in
   agents) rel=.agents/skills ;;
   claude) rel=.claude/skills ;;
   cursor) rel=.cursor/skills ;;
-  codex)  rel=.codex/skills ;;
+  codex)  rel=.agents/skills ;;
 esac
 
 if [ -n "$explicit" ]; then base=$explicit
@@ -78,4 +78,4 @@ command -v git     >/dev/null || echo "warning: git not on PATH — history-deri
 python3 "$dest/scripts/okf.py" --help >/dev/null 2>&1 || { echo "error: toolkit failed to run from $dest" >&2; exit 1; }
 
 echo "okf installed at $dest"
-echo "Restart your agent, then run /okf create in a repo you want documented."
+echo 'Use $okf create in Codex, or /okf create in Claude. Restart if the skill does not appear.'

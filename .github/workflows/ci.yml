@@ -28,6 +28,9 @@ jobs:
       - name: CLI loads
         run: python skills/okf/scripts/okf.py --help
 
+      - name: Context retrieval tests
+        run: python -m unittest discover -s tests -v
+
       - name: End-to-end run against this repo
         run: |
           set -eux

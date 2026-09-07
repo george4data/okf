@@ -21,6 +21,35 @@ code it claims to describe, and tells you which claims have drifted.
 
 ## Install
 
+### Codex
+
+From this checkout, install the self-contained skill:
+
+```bash
+./install.sh codex           # ~/.agents/skills/okf
+# Or use a symlink during skill development:
+./install.sh codex --link
+```
+
+Choose one installation method. Add `--force` only to replace an existing
+install (the installer backs it up). To scope it to another project, run
+`/absolute/path/to/okf-skill/install.sh codex --project` from that project's root.
+Codex discovers `.agents/skills`; restart if it does not appear. See the
+[official skills guide](https://learn.chatgpt.com/docs/build-skills).
+
+Open the repository to document in Codex and ask:
+
+```text
+$okf create
+$okf context Explain the session lifecycle before changing authentication
+$okf update
+$okf verify
+```
+
+The skill resolves its toolkit relative to its own installation. No Claude
+plugin, API key, model SDK, or Python packages are required. Existing Claude
+and Cursor installation options remain available below.
+
 ### Claude Code — as a plugin (recommended)
 
 ```
@@ -81,7 +110,7 @@ replace an existing install (the old one is kept as `okf.bak`).
 
 Depth flags for `create`: `--quick` for the deterministic passes only (no model
 authoring, seconds), the default **standard** for ~20–50 concepts, and `--deep`
-for per-module concepts, business rules and inferred decisions (60–150+).
+for per-module concepts, business rules and labeled decision hypotheses (60–150+).
 
 A typical lifecycle:
 
@@ -132,6 +161,7 @@ route table, a file owner or a churn count.
 okf init       scaffold a bundle in a working directory
 okf scan       census, structure, git history, docs, proposed clusters
 okf skeleton   compress source for an authoring agent: signatures, not bodies
+okf context    retrieve task-relevant concepts as budgeted JSON
 okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
 okf verify     cross-check every source anchor against the code
@@ -149,8 +179,8 @@ symlinked into your own `PATH` if you want to drive it by hand.
 **Anchors, not prose.** A claim ends with a footnote pointing at
 `src/auth/session.py#L40-L88` plus an `anchor:` string. Line numbers rot; the
 anchor text lets `verify` relocate a span that merely moved, and flag one that
-genuinely disappeared. A bundle that passes `verify` is a bundle whose claims
-still exist in the code.
+genuinely disappeared. Passing `verify` checks source anchor continuity. It does not establish that
+the prose correctly interprets the code; semantic review remains necessary.
 
 **Anti-knowledge.** Each concept can carry a `not:` block — what a reader would
 reasonably but *wrongly* assume, why it is wrong, and what is actually true:
@@ -200,3 +230,34 @@ The Open Knowledge Format specification is a separate project by
 [Google Cloud Platform](https://github.com/GoogleCloudPlatform/knowledge-catalog).
 This repository is an independent producer of OKF v0.2 bundles and is not
 affiliated with or endorsed by it.
+
+
+## Context for LLM workflows
+
+Use the same portable Markdown bundle with Codex, Claude, or another model:
+**capture evidence → retrieve relevant concepts → check current sources → do
+and test the work → refresh durable knowledge**.
+
+For programmatic use, run the toolkit from this checkout:
+
+```bash
+python3 skills/okf/scripts/okf.py context --bundle /path/to/repo/docs/knowledge --query "session authentication" --max-chars 24000
+```
+
+The JSON contains complete concept Markdown (including provenance), status,
+staleness and review signals, plus omitted ids. The budget counts source
+characters, excluding JSON overhead; it is not a token limit. Retrieval is local
+keyword matching, excludes deprecated concepts by default, and does not perform
+live verification or automatic graph expansion. Use `--include-deprecated` for
+historical investigation. Empty results call for alternate terms or index review.
+
+The [workflow guide](skills/okf/reference/llm-workflows.md) explains how to capture
+facts, inferences, proposals and unknowns; handle conflicting sources; describe
+executable workflows; and keep task handoffs grounded in evidence. These are
+producer conventions compatible with the vendored OKF v0.2 contract.
+
+Validate changes to the toolkit with:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
