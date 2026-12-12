@@ -18,7 +18,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .document import iter_concepts, normalize_sources, utc_now
+from .document import (
+    OKF_VERSION,
+    bundle_okf_version,
+    iter_concepts,
+    normalize_sources,
+    utc_now,
+)
 
 STATE_DIR = ".okf"
 STATE_FILE = "state.json"
@@ -114,8 +120,8 @@ def record(bundle_root: Path, repo_root: Path, *, scan: dict[str, Any] | None = 
     owned = concept_sources(bundle_root)
 
     state = {
-        "okf_version": "0.2",
-        "tool": "okf-skill/0.1",
+        "okf_version": bundle_okf_version(bundle_root) or OKF_VERSION,
+        "tool": "okf-skill/0.2",
         "repo_root": str(repo_root.resolve()),
         "created_at": prev.get("created_at") or utc_now(),
         "updated_at": utc_now(),

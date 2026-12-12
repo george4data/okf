@@ -44,16 +44,16 @@ title: Session handling
 description: Issues, validates and revokes user sessions as signed cookies.
 tags: [auth, security]
 status: stable
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: session-impl
     resource: src/auth/session.py#L40-L88
     title: Session creation
     anchor: "def create_session"
-    author: human:dana
+    author: "human:dana"
     usage_count: 63
-    last_modified: 2026-07-02
-usage_window: {from: 2025-08-17, to: 2026-08-17}
+    last_modified: "2026-07-02"
+usage_window: { from: "2025-08-17", to: "2026-08-17" }
 not:
   - term: "sessions live in Redis"
     why: "Redis holds rate-limit counters only; grepping for redis in auth/ misleads"
@@ -92,7 +92,7 @@ title: Refund eligibility window
 description: Orders are refundable for 30 days after delivery, with two exceptions.
 tags: [billing, policy]
 status: stable
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: refund-check
     resource: src/billing/refunds.py#L112-L140
@@ -126,7 +126,7 @@ title: Checkout
 description: Cart submission through payment capture to order confirmation.
 tags: [checkout, payments]
 status: stable
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: checkout-handler
     resource: src/api/checkout.py#L22-L96
@@ -158,7 +158,7 @@ title: Signed cookies over server-side sessions
 description: Why session state is a signed cookie rather than a Redis-backed store.
 tags: [auth, adr]
 status: stable
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: adr-0007
     resource: docs/adr/0007-sessions.md
@@ -188,7 +188,7 @@ title: Error handling
 description: Errors are raised as typed exceptions and mapped to responses at the edge.
 tags: [conventions]
 status: stable
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
 not:
   - term: "handlers return error tuples"
     why: "three legacy handlers in api/legacy/ still do; the rest do not"
@@ -200,4 +200,7 @@ not:
 
 Reach for this when the codebase contains a value whose derivation is
 contested or load-bearing — a pricing formula, an SLO query, a billing
-calculation. See §10 of the spec digest. `runtime` is required.
+calculation. See §10 of the spec digest. `runtime` is required; an inline
+computation must be a fenced code block under `# Computation`, and `attester`
+is required before consumers may mark runs attested. Use `/references/...` for
+bundle-root paths in `computation`, `executor.resource`, and `attester.resource`.

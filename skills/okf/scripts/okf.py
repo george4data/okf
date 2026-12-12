@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""okf — deterministic tooling for building and maintaining an OKF v0.2 bundle
-from a codebase.
+"""okf — deterministic tooling for building, maintaining, and upgrading an OKF v0.3
+bundle from a codebase.
 
 Every subcommand here is mechanical: no model, no network, no tokens. The
 authoring pass that writes concept prose is the agent's job; everything a
@@ -9,13 +9,15 @@ regex, a parser or git can answer is answered here instead.
   okf init      scaffold a bundle in a working directory
   okf scan      passes 0-4: census, structure, git history, docs, clusters
   okf skeleton  compress source files for an authoring agent to read
+  okf context   retrieve complete concepts as budgeted JSON
   okf index     regenerate index.md at every level (§8)
   okf graph     build graph.json + viz.html
   okf verify    cross-check source anchors against the code (§5.2)
-  okf validate  conformance check (§11)
+  okf validate  OKF v0.3 conformance check (§11)
+  okf upgrade   migrate an existing bundle to a newer OKF spec version
   okf state     record a scan / list concepts dirtied since it
   okf log       prepend an entry to log.md (§9)
-  okf finish    index + graph + state, the standard end-of-run step
+  okf finish    index + graph + state + validate, the standard end-of-run step
 """
 
 from __future__ import annotations
@@ -33,8 +35,9 @@ from okfkit import index as index_mod          # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
 from okfkit import skeleton as skel_mod        # noqa: E402
 from okfkit import state as state_mod          # noqa: E402
+from okfkit import upgrade as upgrade_mod      # noqa: E402
 from okfkit import verify as verify_mod        # noqa: E402
-from okfkit.document import utc_now            # noqa: E402
+from okfkit.document import OKF_VERSION, dump_yaml, utc_now  # noqa: E402
 
 DEFAULT_BUNDLE = "docs/knowledge"
 
@@ -52,18 +55,11 @@ LAYOUT = [
     ("references", "Mirrored external material and vendor documentation"),
 ]
 
-ROOT_INDEX = """---
-okf_version: "0.2"
----
-
-# Subdirectories
-"""
-
 LOG_TEMPLATE = """# Bundle history
 
 ## {date}
 
-- **Initialization**: Bundle scaffolded by `okf-skill/0.1` for `{repo}`.
+- **Initialization**: Bundle scaffolded by `okf-skill/0.2` (OKF v{version}) for `{repo}`.
 """
 
 
@@ -85,12 +81,22 @@ def cmd_init(a: argparse.Namespace) -> int:
     created = []
     idx = bundle / "index.md"
     if not idx.exists():
-        idx.write_text(ROOT_INDEX, encoding="utf-8")
+        root_fm: dict[str, str] = {"okf_version": OKF_VERSION}
+        if a.title:
+            root_fm["title"] = a.title
+        if a.description:
+            root_fm["description"] = a.description
+        if a.license:
+            root_fm["license"] = a.license
+        idx.write_text(f"---\n{dump_yaml(root_fm)}\n---\n\n# Subdirectories\n",
+                       encoding="utf-8")
         created.append(str(idx))
     log = bundle / "log.md"
     if not log.exists():
-        log.write_text(LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name),
-                       encoding="utf-8")
+        log.write_text(
+            LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name, version=OKF_VERSION),
+            encoding="utf-8",
+        )
         created.append(str(log))
 
     gitignore = bundle / state_mod.STATE_DIR / ".gitignore"
@@ -100,6 +106,7 @@ def cmd_init(a: argparse.Namespace) -> int:
 
     print(f"bundle root : {bundle.resolve()}")
     print(f"repo root   : {repo}")
+    print(f"okf version : {OKF_VERSION}")
     print(f"created     : {', '.join(created) or '(nothing new)'}")
     print("\nsuggested layout (directories are created as concepts land in them):")
     for name, purpose in LAYOUT:
@@ -206,8 +213,10 @@ def cmd_validate(a: argparse.Namespace) -> int:
     if a.json:
         _out(report, True)
         return 0 if report["conformant"] else 1
-    print(f"{report['concepts']} concepts — "
-          f"{'CONFORMANT' if report['conformant'] else 'NOT CONFORMANT'} with OKF v0.2")
+    non_c = report.get("non_concepts", 0)
+    extra = f" ({non_c} non-concept .md skipped)" if non_c else ""
+    print(f"{report['concepts']} concepts{extra} — "
+          f"{'CONFORMANT' if report['conformant'] else 'NOT CONFORMANT'} with OKF v{OKF_VERSION}")
     for e in report["errors"]:
         print(f"  ERROR  {e['file']}: {e['error']}")
     if a.warnings:
@@ -216,6 +225,58 @@ def cmd_validate(a: argparse.Namespace) -> int:
     elif report["warnings"]:
         print(f"  ({len(report['warnings'])} warnings; pass --warnings to see them)")
     return 0 if report["conformant"] else 1
+
+
+def cmd_upgrade(a: argparse.Namespace) -> int:
+    metadata = {
+        k: v for k, v in (
+            ("title", a.title),
+            ("description", a.description),
+            ("license", a.license),
+        ) if v is not None
+    }
+    try:
+        report = upgrade_mod.upgrade(
+            Path(a.bundle),
+            target_version=a.to_version,
+            from_version=a.from_version,
+            dry_run=a.dry_run,
+            finish=not a.no_finish,
+            log=not a.no_log,
+            metadata=metadata or None,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if a.json:
+        _out(report, True)
+        return 0 if report["conformance"]["conformant"] else 1
+
+    mode = "DRY RUN" if report["dry_run"] else "APPLIED"
+    print(f"upgrade [{mode}]  OKF v{report['detected_version']} ({report['detection_source']})"
+          f" → v{report['target_version']}")
+    if report["already_current"] and not report["changes"]:
+        print("  bundle is already at the target OKF version")
+    for step in report["steps"]:
+        print(f"  step {step['from']} → {step['to']}  ({step['changes']} change(s), {step['review_items']} review item(s))")
+    if report["changes"]:
+        print(f"\nautomatic changes ({len(report['changes'])}):")
+        for c in report["changes"][:60]:
+            print(f"  {c['file']}  [{c['kind']}]  {c['detail']}")
+        if len(report["changes"]) > 60:
+            print(f"  … {len(report['changes']) - 60} more")
+    if report["review_items"]:
+        print(f"\nreview items ({len(report['review_items'])}) — requires agent/human judgment:")
+        for r in report["review_items"][:60]:
+            print(f"  {r['file']}  [{r['code']}]  {r['detail']}")
+            print(f"      action: {r['action']}")
+        if len(report["review_items"]) > 60:
+            print(f"  … {len(report['review_items']) - 60} more")
+    conf = report["conformance"]
+    print(f"\nconformance {'OK' if conf['conformant'] else 'FAILED'} "
+          f"({conf['errors']} errors, {conf['warnings']} warnings)")
+    return 0 if conf["conformant"] else 1
 
 
 def cmd_state(a: argparse.Namespace) -> int:
@@ -253,7 +314,7 @@ def cmd_state(a: argparse.Namespace) -> int:
             print(f"      … {len(files) - 6} more")
     if d["orphaned_concepts"]:
         print(f"\norphaned concepts ({len(d['orphaned_concepts'])}) — sources gone, "
-              f"consider status: deprecated:")
+              f"consider status: deprecated + superseded_by:")
         for cid, files in sorted(d["orphaned_concepts"].items()):
             print(f"  {cid}  ({', '.join(files[:3])})")
     if d["unclaimed_new_files"]:
@@ -353,6 +414,9 @@ def main(argv: list[str] | None = None) -> int:
     common(sp)
     sp.add_argument("--ignore-state", action="store_true",
                     help="write .okf/.gitignore so scan.json stays out of git")
+    sp.add_argument("--title", help="bundle display title for root index.md (§8.1)")
+    sp.add_argument("--description", help="one-sentence bundle scope for root index.md (§8.1)")
+    sp.add_argument("--license", help="SPDX license expression or path for root index.md (§8.1)")
     sp.set_defaults(func=cmd_init)
 
     sp = sub.add_parser("scan", help="passes 0-4, deterministic")
@@ -402,10 +466,27 @@ def main(argv: list[str] | None = None) -> int:
                          "rewrite anchors that merely moved")
     sp.set_defaults(func=cmd_verify)
 
-    sp = sub.add_parser("validate", help="OKF v0.2 conformance (§11)")
+    sp = sub.add_parser("validate", help=f"OKF v{OKF_VERSION} conformance (§11)")
     common(sp, repo=False)
     sp.add_argument("--warnings", action="store_true", help="show warnings too")
     sp.set_defaults(func=cmd_validate)
+
+    sp = sub.add_parser("upgrade", help="migrate a bundle to a newer OKF spec version")
+    common(sp, repo=False)
+    sp.add_argument("--from", dest="from_version",
+                    help="override detected source version (e.g. 0.1, 0.2)")
+    sp.add_argument("--to", dest="to_version", default=OKF_VERSION,
+                    help=f"target OKF version (default: {OKF_VERSION})")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="report planned changes and review items without modifying files")
+    sp.add_argument("--no-finish", action="store_true",
+                    help="skip regenerating index.md, graph.json, and viz.html after upgrading")
+    sp.add_argument("--no-log", action="store_true",
+                    help="skip recording a Migration entry in log.md")
+    sp.add_argument("--title", help="set bundle title in root index.md (§8.1)")
+    sp.add_argument("--description", help="set bundle description in root index.md (§8.1)")
+    sp.add_argument("--license", help="set bundle license in root index.md (§8.1)")
+    sp.set_defaults(func=cmd_upgrade)
 
     sp = sub.add_parser("state", help="record a scan, or list dirty concepts")
     sp.add_argument("action", choices=["record", "dirty"])
@@ -416,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("log", help="prepend an entry to log.md (§9)")
     common(sp, repo=False)
     sp.add_argument("--kind", default="Update",
-                    help="Creation | Update | Deprecation | Verification")
+                    help="Creation | Update | Deprecation | Verification | Migration")
     sp.add_argument("--message", required=True)
     sp.set_defaults(func=cmd_log)
 

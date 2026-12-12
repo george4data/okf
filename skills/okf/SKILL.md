@@ -1,20 +1,22 @@
 ---
 name: okf
 description: >-
-  Build and maintain an Open Knowledge Format (OKF v0.2) knowledge bundle for a
-  codebase under ./docs/knowledge — architecture, subsystems, domain rules,
-  interfaces, data, workflows and decisions as linked markdown concepts with
-  provenance anchored to real source lines, plus a graph.json for agents and a
-  viz.html for humans. Use when asked to "okf create", "okf update",
-  "okf verify", "okf viz", to document a codebase for agents, to build a
-  knowledge graph or knowledge base of a repo, to refresh repo knowledge after
-  changes, to retrieve task-focused context from an OKF bundle, or to check whether existing docs still match the code.
+  Build, maintain, and upgrade an Open Knowledge Format (OKF v0.3) knowledge
+  bundle for a codebase under ./docs/knowledge — architecture, subsystems,
+  domain rules, interfaces, data, workflows and decisions as linked markdown
+  concepts with provenance anchored to real source lines, plus a graph.json for
+  agents and a viz.html for humans. Use when asked to "okf create", "okf
+  update", "okf verify", "okf upgrade", "okf viz", to document a codebase for
+  agents, to build a knowledge graph or knowledge base of a repo, to refresh
+  repo knowledge after changes, to migrate an older OKF bundle to a newer spec
+  version, to retrieve task-focused context from an OKF bundle, or to check
+  whether existing docs still match the code.
 license: MIT
 ---
 
 # okf
 
-Turn a working directory into an OKF v0.2 knowledge bundle at `./docs/knowledge`.
+Turn a working directory into an OKF v0.3 knowledge bundle at `./docs/knowledge`.
 
 **Operating principle: deterministic first.** Everything a parser, ripgrep or
 git can answer is answered by `scripts/okf.py` for free. Model tokens are spent
@@ -35,7 +37,7 @@ If the host supplies no skill path, check `skills/okf` in this checkout,
 folder. If none contains the toolkit, report the missing installation.
 Requires Python 3.9+; git improves history signals. No network is required.
 
-Read [`reference/okf-v0.2.md`](reference/okf-v0.2.md) once per session before
+Read [`reference/okf-v0.3.md`](reference/okf-v0.3.md) once per session before
 authoring. [`reference/concept-types.md`](reference/concept-types.md) has the
 type taxonomy and frontmatter templates;
 [`reference/authoring.md`](reference/authoring.md) is the brief to hand each
@@ -50,6 +52,7 @@ authoring subagent.
 | `create` | Full pipeline: scan → cluster → author → verify → emit |
 | `update` | Re-author only concepts whose sources changed |
 | `verify` | Re-check anchors against code; stamp or flag. No authoring |
+| `upgrade` | Migrate an existing bundle from an older OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `context` | Retrieve complete concepts for a task as budgeted JSON |
 | `viz` | Rebuild `graph.json` + `viz.html` + indexes only |
 
@@ -69,7 +72,8 @@ rules, explicitly labeled decision hypotheses; 60–150+).
 ### A1. Scan (deterministic, seconds)
 
 ```bash
-python3 "$OKF" init --bundle docs/knowledge --repo . --ignore-state
+python3 "$OKF" init --bundle docs/knowledge --repo . --ignore-state \
+  --title "<project>" --description "<one-sentence bundle scope>"
 python3 "$OKF" scan --repo . --out docs/knowledge/.okf/scan.json
 ```
 
@@ -128,9 +132,11 @@ python3 "$OKF" verify --bundle docs/knowledge --repo . --stamp
 Verification checks anchor continuity, not whether prose is entailed by code.
 Read the cited implementation to review meaning before stamping.
 First run records an `anchor_sha` per source and stamps
-`verified: {by: process:okf-verify/0.1}` — the machine-confirmed tier. Fix
-anything reported `missing` or `drifted` before finishing; those are claims
-pointing at code that does not exist as described.
+`verified: [{by: "process:okf-verify/0.1", at: "<utc-timestamp>"}]` — the
+machine-confirmed tier. Under OKF v0.3 §5.3, a verification event is only
+current when `verified[].at >= generated.at`, so run `verify --stamp` *after*
+updating `generated.at`. Fix anything reported `missing` or `drifted` before
+finishing; those are claims pointing at code that does not exist as described.
 
 Never write a `human:` verifier. Only the user can claim human review.
 
@@ -141,9 +147,10 @@ python3 "$OKF" finish --bundle docs/knowledge --repo . --name "<project>"
 python3 "$OKF" log --bundle docs/knowledge --kind Creation --message "..."
 ```
 
-`finish` regenerates every `index.md`, builds `graph.json` + `viz.html`,
-records `.okf/state.json`, and runs the conformance check. Resolve any
-conformance error before reporting done.
+`finish` regenerates every `index.md` (preserving root bundle metadata per
+§8.1), builds `graph.json` + `viz.html`, records `.okf/state.json`, and runs
+the OKF v0.3 conformance check. Resolve any conformance error before reporting
+done.
 
 Report: concept count, edge count by kind, orphan count, trust distribution,
 and anything you deliberately left out.
@@ -159,14 +166,68 @@ python3 "$OKF" state dirty --bundle docs/knowledge --repo .
 This prints exactly three things that matter:
 
 - **affected concepts** — sources changed. Review these and linked dependents
-  whose assumptions may also have changed; re-author where needed.
-- **orphaned concepts** — sources gone. Set `status: deprecated` and explain
+  whose assumptions may also have changed; re-author where needed (updating
+  `generated.at` for meaningful content edits).
+- **orphaned concepts** — sources gone. Set `status: deprecated`, add
+  `superseded_by: <path>` when a replacement concept exists (§5.4), and explain
   what replaced them. Never delete a concept; the bundle keeps its history.
+  When moving/renaming a concept, keep a deprecated stub at the old path with
+  `superseded_by` pointing to the new path so existing links keep resolving.
 - **unclaimed new files** — code no concept covers. Decide whether each needs a
   new concept or belongs in an existing one.
 
 Then re-run A3 (for the affected set only), A4 and A5, logging with
 `--kind Update`.
+
+---
+
+## Workflow C — `/okf upgrade`
+
+Use this to migrate an existing bundle to a newer OKF specification version
+(e.g. `0.1` → `0.2` → `0.3`, and future versions registered in `okfkit/upgrade.py`).
+
+### C1. Preview the upgrade plan (read-only)
+
+```bash
+python3 "$OKF" upgrade --bundle docs/knowledge --dry-run
+```
+
+Inspect the detected version, migration path, planned automatic rewrites
+(such as prefixing bare bundle-root path fields with `/` per v0.3 §6.2,
+normalizing timestamps, fencing inline computations, and updating root
+`index.md`), and any **review items** requiring judgment.
+
+### C2. Apply deterministic migrations
+
+```bash
+python3 "$OKF" upgrade --bundle docs/knowledge
+```
+
+Optionally pass `--title`, `--description`, and `--license` to populate OKF
+v0.3 §8.1 bundle metadata in the root `index.md` (existing root metadata is
+always preserved). By default, `upgrade` applies all deterministic steps,
+regenerates `index.md` + `graph.json` + `viz.html`, updates `.okf/state.json`,
+prepends a `Migration` entry to `log.md`, and runs `validate`.
+
+### C3. Resolve review items with judgment
+
+Deterministic migration never fabricates human sign-offs, timestamps, or
+replacement targets. Review every reported item:
+
+- **`trust_tier_dropped`**: under v0.3 §5.3, verifications predating
+  `generated.at` stay as history and no longer grant `human-reviewed` or
+  `machine-confirmed`. Re-verify against current code (`okf verify --stamp` for
+  machine-confirmed) or flag the user for human review. Never forge `human:`.
+- **`missing_superseded_by`**: add `superseded_by: <path>` on deprecated
+  concepts where a replacement exists.
+- **`malformed_timestamp` / `malformed_stale_after`**: fix to valid RFC 3339
+  (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) or omit `stale_after` if unknown.
+- **`attested_computation_incomplete` / `non_concept_markdown` / `log_has_frontmatter`**:
+  complete or confirm intent.
+
+Then run `okf verify --bundle docs/knowledge --repo .` and `okf finish` if you
+edited concepts manually, and report before/after version, changes, trust
+distribution, and conformance.
 
 ---
 
@@ -183,17 +244,17 @@ title: Session handling
 description: One sentence. Used verbatim in index.md, so make it load-bearing.
 tags: [auth, security]
 status: stable                                  # draft | stable | deprecated
-generated: {by: okf-skill/0.1, at: 2026-08-17T09:00:00Z}
-stale_after: 2027-02-17                         # absolute date, not a TTL
+generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+stale_after: "2027-02-17"                       # omit if no review date is known
 sources:
   - id: session-impl                            # footnote label, keep stable
     resource: src/auth/session.py#L40-L88
     title: Session creation
     anchor: "def create_session"                # relocates when lines move
-    author: human:dana                          # from git, a credibility signal
+    author: "human:dana"                        # from git, a credibility signal
     usage_count: 63                             # commits touching it in-window
-    last_modified: 2026-07-02
-usage_window: {from: 2025-08-17, to: 2026-08-17}
+    last_modified: "2026-07-02"
+usage_window: { from: "2025-08-17", to: "2026-08-17" }
 not:                                            # anti-knowledge; see below
   - term: "sessions are stored in Redis"
     why: "Redis holds the rate-limit counters only"
@@ -208,18 +269,22 @@ not:                                            # anti-knowledge; see below
    footnote is what makes the claim checkable.
 2. **Anchors are `path#Lx-Ly` plus an `anchor` string.** Line numbers rot; the
    `anchor` text is what lets `okf verify` relocate a span that merely moved.
-3. **Cross-link with relative paths** — `[session handling](../subsystems/session.md)`.
-   Relative renders correctly on GitHub. (This builder also resolves
-   bundle-absolute `/…` links, but the format's own reference viewer silently
-   drops them, so relative stays the portable choice.)
+3. **Cross-link cleanly** — prefer relative paths
+   `[session handling](../subsystems/session.md)` so links render on GitHub as
+   well as in OKF viewers. Both relative and `/`-rooted bundle paths are valid
+   in OKF v0.3 (§6); remember that bare path fields (`computation`,
+   `executor.resource`, `attester.resource`, `superseded_by`) resolve from the
+   containing file's directory unless prefixed with `/`.
 4. **`not:` is the highest-value field in a codebase bundle.** Record what a
    reader would reasonably but wrongly assume, why it is wrong, and what is
    actually true. A wrong assumption corrected is worth more than a right one
    restated.
-5. **Never invent.** No fabricated file paths, line ranges, owners or dates. If
-   you cannot point at it, do not claim it. Prefer omission to a plausible guess.
+5. **Never invent.** No fabricated file paths, line ranges, owners, review
+   dates (`stale_after`), or timestamps. If you cannot point at it, do not
+   claim it. Prefer omission to a plausible guess.
 6. `index.md` and `log.md` are reserved and generated — never hand-author them
-   as concepts.
+   as concepts. `log.md` must have no frontmatter; only root `index.md` may
+   carry bundle metadata frontmatter (§8.1).
 
 ---
 
@@ -231,8 +296,8 @@ then open only the concepts you need. `viz.html` is the same data wrapped in
 presentation for a human browser, and costs far more to read.
 
 Edge kinds: `links_to` (body links), `derives_from` (`sources`),
-`computes_with` (executor/attester/computation), `depends_on` (real import
-edges lifted from the scan).
+`computes_with` (executor/attester/computation), `superseded_by` (deprecated
+replacements), `depends_on` (real import edges lifted from the scan).
 
 **Orphans** reported by `finish` are concepts nothing links to and that link
 nowhere. Almost always a missing cross-link rather than a genuine island —
@@ -255,8 +320,10 @@ python3 "$OKF" context --bundle docs/knowledge --query "<task>" --max-chars 2400
 ```
 
 This read-only command emits JSON with complete source Markdown, provenance,
-review/staleness signals, and omitted concept ids. The budget counts source
-characters, not model tokens or JSON overhead. No match is not proof that the
-knowledge does not exist: try synonyms, then inspect indexes and linked concepts.
-Check `state dirty` and run `verify` without `--stamp` before relying on the
-packet. For changed or critical claims, inspect the current source directly.
+current trust tier (`verified.at >= generated.at`), `stale_state` (malformed
+`stale_after` is never fresh), replacement following via `superseded_by`, and
+omitted concept ids. The budget counts source characters, not model tokens or
+JSON overhead. No match is not proof that the knowledge does not exist: try
+synonyms, then inspect indexes and linked concepts. Check `state dirty` and run
+`verify` without `--stamp` before relying on the packet. For changed or
+critical claims, inspect the current source directly.

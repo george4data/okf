@@ -277,8 +277,17 @@ _JS = r"""
     badges.innerHTML = "";
     badges.appendChild(badge(d.status, "status-" + d.status));
     badges.appendChild(badge(d.trust_tier.replace(/-/g, " "), "trust-" + d.trust_tier));
-    if (d.stale) badges.appendChild(badge("stale" + (d.stale_after ? " since " + d.stale_after : ""), "stale"));
+    if (d.stale_state === "malformed") badges.appendChild(badge("malformed stale_after: " + d.stale_after, "stale"));
+    else if (d.stale) badges.appendChild(badge("stale" + (d.stale_after ? " since " + d.stale_after : ""), "stale"));
     else if (d.stale_after) badges.appendChild(badge("fresh until " + d.stale_after, ""));
+    if (d.superseded_by) {
+      var supBadge = badge("superseded by " + d.superseded_by, "status-deprecated");
+      if (byId[d.superseded_by]) {
+        supBadge.style.cursor = "pointer";
+        supBadge.addEventListener("click", function () { show(d.superseded_by); });
+      }
+      badges.appendChild(supBadge);
+    }
 
     var res = document.getElementById("d-resource");
     res.innerHTML = "";
@@ -300,8 +309,15 @@ _JS = r"""
     } else { tags.textContent = "—"; }
 
     document.getElementById("d-generated").textContent = actor(d.generated);
+    var curKeys = {};
+    (d.verified_current || []).forEach(function (e) { curKeys[actor(e)] = true; });
     document.getElementById("d-verified").textContent =
-      (d.verified && d.verified.length) ? d.verified.map(actor).join("; ") : "—";
+      (d.verified && d.verified.length)
+        ? d.verified.map(function (e) {
+            var s = actor(e);
+            return (d.verified_current && !curKeys[s]) ? s + " (before last change)" : s;
+          }).join("; ")
+        : "—";
 
     var srcEl = document.getElementById("d-sources");
     srcEl.innerHTML = "";

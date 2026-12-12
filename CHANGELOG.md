@@ -3,6 +3,43 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-12
+
+Upgraded to Open Knowledge Format (OKF) v0.3 and added a versioned bundle
+upgrade framework.
+
+### Added
+
+- `okf upgrade` CLI command and `okfkit/upgrade.py` versioned migration
+  framework supporting automatic chained upgrades (`0.1 -> 0.2 -> 0.3`) with
+  `--dry-run`, automatic deterministic rewrites, structured review items, and
+  extensible migration registration for future OKF versions.
+- `Workflow C — /okf upgrade` in `SKILL.md` for safely upgrading existing
+  knowledge bundles.
+- OKF v0.3 bundle metadata support (`title`, `description`, `license`) in root
+  `index.md` via `okf init` / `okf upgrade`, preserved across `okf index`.
+- OKF v0.3 `superseded_by` lifecycle support: graph edge kind, viewer badge,
+  and replacement-following in `okf context`.
+- Pure-stdlib YAML serializer fallback in `document.py` so frontmatter writing
+  works without PyYAML.
+
+### Changed
+
+- Updated vendored spec reference to `skills/okf/reference/okf-v0.3.md`
+  targeting `open-knowledge-format/open-knowledge-format`.
+- Trust tiers (`trust_tier`) now consider only *current* verification events
+  (`verified[].at >= generated.at`, with both `by` and `at` required) per §5.3.
+- `stale_after` now parses RFC 3339 date-time / full-date in UTC and never
+  treats malformed values as fresh (§5, §5.5, §11.2).
+- Bare frontmatter path fields now resolve relative to the containing file on
+  OKF v0.3+ bundles, keeping bundle-root fallback only for `<= 0.2` /
+  unversioned bundles (§6.2, §12.1).
+- Non-concept `.md` files (missing frontmatter or `type`) are now skipped by
+  consumers and warned (rather than errored) by `okf validate` (§3.2, §11.1);
+  `validate` also checks duplicate frontmatter keys and `log.md` rules (§4, §9).
+- `okf context` excludes unknown `status` values from current knowledge and
+  follows `superseded_by` on deprecated concepts (§5.4).
+
 ## [0.1.0] — 2026-08-18
 
 First public release.

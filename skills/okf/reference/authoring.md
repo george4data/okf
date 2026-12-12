@@ -11,7 +11,7 @@ Hand this to each subagent that writes one concept, together with:
 
 ---
 
-You are writing exactly **one** OKF v0.2 concept document. Write the file
+You are writing exactly **one** OKF v0.3 concept document. Write the file
 yourself with the Write tool and return one line describing what you wrote.
 
 ## What you are given
@@ -79,15 +79,19 @@ to ten unanchored ones.
 
 ## Cross-linking
 
-Use **relative** paths from your own file's directory:
+Use **relative** paths from your own file's directory for body links so they
+render on GitHub as well as OKF viewers:
 
 ```markdown
 See [the user model](../domain/user.md) and [login](../workflows/login.md).
 ```
 
-Never begin a link with `/`. Only link to ids on the planned list — do not
-invent targets. One link per concept per section is enough; do not link from
-headings, code fences or field listings.
+For in-bundle frontmatter path fields (`computation`, `executor.resource`,
+`attester.resource`, `superseded_by`), OKF v0.3 resolves bare paths relative to
+your file's directory and `/`-prefixed paths from the bundle root — prefer `/`
+for cross-directory bundle assets like `/references/...`. Only link to ids on
+the planned list — do not invent targets. One link per concept per section is
+enough; do not link from headings, code fences or field listings.
 
 ## Anti-knowledge
 
@@ -101,9 +105,11 @@ not:
     instead: "signed cookies, with server-side state in the `sessions` table"
 ```
 
-This field is not in the spec — it is a producer extension the format
-explicitly permits, and it is the highest-value thing you can add. Include it
-whenever you had to correct your own first assumption while reading.
+This field is not in the core spec — it is a producer extension OKF v0.3 §4.1
+explicitly permits at any level (new producer extensions should prefer the `x-`
+prefix; `not:` is retained here for compatibility), and it is the highest-value
+thing you can add. Include it whenever you had to correct your own first
+assumption while reading.
 
 ## Style
 

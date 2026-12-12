@@ -6,9 +6,10 @@
 **Turn a codebase into a knowledge bundle your agents can actually read — and
 keep it honest as the code moves.**
 
-`okf` is an [Agent Skill](https://agentskills.io) that builds an
-[Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
-v0.2 bundle at `./docs/knowledge`: architecture, subsystems, domain rules,
+`okf` is an [Agent Skill](https://agentskills.io) that builds, maintains, and
+upgrades an
+[Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+v0.3 bundle at `./docs/knowledge`: architecture, subsystems, domain rules,
 interfaces, data stores, workflows and decisions, written as linked markdown
 concepts where **every non-obvious claim is anchored to real source lines** —
 plus a `graph.json` for agents and a `viz.html` for humans.
@@ -51,6 +52,7 @@ Open the repository to document in Codex and ask:
 $okf create
 $okf context Explain the session lifecycle before changing authentication
 $okf update
+$okf upgrade
 $okf verify
 ```
 
@@ -115,6 +117,8 @@ replace an existing install (the old one is kept as `okf.bak`).
 |---|---|
 | `/okf create` | Full pipeline: scan → cluster → author → verify → emit |
 | `/okf update` | Re-author only the concepts whose sources changed |
+| `/okf upgrade` | Migrate an existing bundle to a newer OKF version (e.g. v0.1/v0.2 → v0.3) |
+| `/okf context` | Retrieve task-focused concepts as budgeted JSON |
 | `/okf verify` | Re-check every anchor against the code. No authoring |
 | `/okf viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
 
@@ -129,7 +133,73 @@ A typical lifecycle:
 ...                   # weeks of normal work
 /okf update           # re-authors only what the diff actually touched
 /okf verify           # cheap; run it in CI or before you trust the bundle
+/okf upgrade          # when a newer OKF spec version ships (e.g. v0.2 → v0.3)
 ```
+
+---
+
+## OKF v0.3 support
+
+This skill targets [Open Knowledge Format v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+(vendored offline in [`skills/okf/reference/okf-v0.3.md`](skills/okf/reference/okf-v0.3.md)):
+
+- **Current-only trust tiers (§5.3):** `verified` events require both `by` and
+  `at` and count toward `human-reviewed` / `machine-confirmed` only when
+  `verified[].at >= generated.at`. Historical reviews stay in the file without
+  masking unreviewed edits.
+- **Strict RFC 3339 freshness (§5, §5.5):** `stale_after` accepts RFC 3339
+  `date-time` (with explicit UTC offset) or `full-date` (`YYYY-MM-DD`, UTC
+  start-of-day). Malformed `stale_after` values are surfaced as `malformed` and
+  are never treated as fresh.
+- **Lifecycle & `superseded_by` (§5.4):** Deprecated concepts can point to
+  their replacement with `superseded_by`, which creates a graph edge, renders
+  in `viz.html`, and is followed automatically by `okf context`. Unknown
+  `status` values are excluded from current-knowledge retrieval.
+- **Bundle metadata in root `index.md` (§8.1):** `okf init` and `okf upgrade`
+  accept `--title`, `--description`, and `--license`; `okf index` and
+  `okf finish` preserve all root `index.md` frontmatter (including extension
+  keys).
+- **Consistent path resolution (§6, §6.2):** Bare frontmatter path fields
+  resolve from the containing file's directory on v0.3+ bundles (use `/` for
+  bundle-root paths such as `/references/...`), keeping bundle-root fallback
+  only for `<= 0.2` or unversioned bundles.
+- **Non-concept Markdown & stricter validation (§3.2, §4, §9, §11):** `.md`
+  files without frontmatter or `type` (such as `README.md` or `SKILL.md`) are
+  skipped as non-concepts and warned rather than failing conformance; `okf
+  validate` also checks duplicate YAML keys and `log.md` rules.
+
+---
+
+## Upgrading existing bundles
+
+Existing bundles built on earlier OKF versions (`v0.1` or `v0.2`) can be
+migrated with `okf upgrade` (or `/okf upgrade` / `$okf upgrade`). The toolkit
+includes a versioned migration registry in
+[`skills/okf/scripts/okfkit/upgrade.py`](skills/okf/scripts/okfkit/upgrade.py)
+that detects the current version, chains steps automatically (`0.1 → 0.2 → 0.3`
+and future versions as they are registered), and separates safe deterministic
+rewrites from items that require judgment:
+
+```bash
+# Preview detected version, planned rewrites, and review items (no files touched)
+python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge --dry-run
+
+# Apply deterministic migrations, rebuild indexes/graph, log Migration, and validate
+python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge \
+  --title "My project" --description "Architecture and domain rules for my project." --license MIT
+```
+
+- **Applied automatically:** migrates v0.1 `timestamp` → `generated` and
+  `# Citations` → `sources`; prefixes bare in-bundle path fields with `/` while
+  leaving repo-relative `sources[].resource` code paths untouched; normalizes
+  space-separated UTC timestamps; converts indented `# Computation` blocks to
+  fenced blocks; updates `okf_version` while preserving root `index.md`
+  metadata; updates `.okf/state.json` and logs the migration in `log.md`.
+- **Flagged as review items (never fabricated):** concepts whose trust tier
+  dropped under §5.3 (`verified.at < generated.at`), deprecated concepts
+  missing `superseded_by`, malformed timestamps or `stale_after`, unknown
+  `status` values, incomplete `Attested Computation` contracts, and
+  non-concept `.md` files or `log.md` frontmatter.
 
 ---
 
@@ -137,7 +207,7 @@ A typical lifecycle:
 
 ```
 docs/knowledge/
-├── index.md              generated — the front door, progressive disclosure
+├── index.md              generated — bundle metadata (§8.1) & progressive disclosure
 ├── log.md                generated — chronological history of the bundle
 ├── graph.json            the whole topology in one read: nodes + adjacency
 ├── viz.html              the same graph, for a human browser
@@ -175,7 +245,8 @@ okf context    retrieve task-relevant concepts as budgeted JSON
 okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
 okf verify     cross-check every source anchor against the code
-okf validate   OKF v0.2 conformance
+okf validate   OKF v0.3 conformance
+okf upgrade    migrate an existing bundle to a newer OKF spec version (--dry-run supported)
 okf state      record a scan, or list the concepts dirtied since it
 okf log        prepend an entry to log.md
 okf finish     index + graph + state + validate, the standard end-of-run step
@@ -211,7 +282,7 @@ the field that most often stops an agent from confidently doing the wrong thing.
 
 - **Python 3.9+** — standard library only, no packages to install
 - **git** — optional, but ownership, churn and co-change signals come from it
-- **No network access.** The OKF v0.2 rules the skill needs are vendored in
+- **No network access.** The OKF v0.3 rules the skill needs are vendored in
   `skills/okf/reference/`, so it never phones home.
 
 ---
@@ -224,7 +295,7 @@ the field that most often stops an agent from confidently doing the wrong thing.
 └── marketplace.json      makes this repo its own single-plugin marketplace
 skills/okf/
 ├── SKILL.md              the skill: workflows, frontmatter contract, rules
-├── reference/            OKF v0.2 rules, concept taxonomy, authoring brief
+├── reference/            OKF v0.3 rules, concept taxonomy, authoring brief
 └── scripts/              okf.py + okfkit/ — the deterministic toolkit
 bin/okf                   CLI wrapper
 install.sh                installer for Cursor, Codex and other hosts
@@ -236,9 +307,9 @@ install.sh                installer for Cursor, Codex and other hosts
 
 MIT — see [LICENSE](LICENSE).
 
-The Open Knowledge Format specification is a separate project by
-[Google Cloud Platform](https://github.com/GoogleCloudPlatform/knowledge-catalog).
-This repository is an independent producer of OKF v0.2 bundles and is not
+The Open Knowledge Format specification is a separate project at
+[open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format).
+This repository is an independent producer of OKF v0.3 bundles and is not
 affiliated with or endorsed by it.
 
 
@@ -254,17 +325,20 @@ For programmatic use, run the toolkit from this checkout:
 python3 skills/okf/scripts/okf.py context --bundle /path/to/repo/docs/knowledge --query "session authentication" --max-chars 24000
 ```
 
-The JSON contains complete concept Markdown (including provenance), status,
-staleness and review signals, plus omitted ids. The budget counts source
-characters, excluding JSON overhead; it is not a token limit. Retrieval is local
-keyword matching, excludes deprecated concepts by default, and does not perform
-live verification or automatic graph expansion. Use `--include-deprecated` for
-historical investigation. Empty results call for alternate terms or index review.
+The JSON contains complete concept Markdown (including provenance), `status`,
+`stale` / `stale_state` (malformed `stale_after` is never treated as fresh),
+current trust tiers (`verified.at >= generated.at`), and omitted ids. The
+budget counts source characters, excluding JSON overhead; it is not a token
+limit. Retrieval is local keyword matching, excludes `deprecated` and unknown
+statuses by default (following `superseded_by` to current replacements when
+present), and does not perform live verification or automatic graph expansion.
+Use `--include-deprecated` for historical investigation. Empty results call for
+alternate terms or index review.
 
 The [workflow guide](skills/okf/reference/llm-workflows.md) explains how to capture
 facts, inferences, proposals and unknowns; handle conflicting sources; describe
 executable workflows; and keep task handoffs grounded in evidence. These are
-producer conventions compatible with the vendored OKF v0.2 contract.
+producer conventions compatible with the vendored OKF v0.3 contract.
 
 Validate changes to the toolkit with:
 

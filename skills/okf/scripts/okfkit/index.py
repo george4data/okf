@@ -1,8 +1,9 @@
-"""Regenerate `index.md` at every level of a bundle (OKF v0.2 §8).
+"""Regenerate `index.md` at every level of a bundle (OKF v0.3 §8).
 
-Index files carry no frontmatter, with one exception: the bundle-root index
-MAY declare `okf_version` (§12). That declaration is preserved across
-regeneration; everything else in an index is derived.
+Subdirectory index files carry no frontmatter. The bundle-root `index.md` MAY
+carry bundle metadata (`okf_version`, `title`, `description`, `license`, and
+extension keys, §8.1). Per §8.1, regenerating `index.md` MUST preserve all
+existing frontmatter on the bundle-root `index.md`.
 """
 
 from __future__ import annotations
@@ -11,7 +12,17 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .document import Document, RESERVED, status_of, trust_tier
+from .document import (
+    Document,
+    OKF_VERSION,
+    RESERVED,
+    dump_yaml,
+    is_within_root,
+    iter_markdown_files,
+    stale_state,
+    status_of,
+    trust_tier,
+)
 
 INDEX = "index.md"
 
@@ -29,22 +40,19 @@ def _type_rank(t: str) -> tuple[int, str]:
     return (TYPE_ORDER.index(t), "") if t in TYPE_ORDER else (len(TYPE_ORDER), t)
 
 
-def _root_version(path: Path) -> str | None:
-    if not path.exists():
-        return None
+def _root_frontmatter(path: Path, bundle_root: Path) -> dict[str, Any]:
+    if not path.exists() or not is_within_root(path, bundle_root):
+        return {}
     try:
         doc = Document.load(path)
     except Exception:
-        return None
-    v = doc.frontmatter.get("okf_version")
-    return str(v) if v else None
+        return {}
+    return dict(doc.frontmatter) if doc.has_frontmatter else {}
 
 
 def _dirs_with_docs(root: Path) -> list[Path]:
     dirs: set[Path] = {root}
-    for md in root.rglob("*.md"):
-        if any(p.startswith(".") for p in md.relative_to(root).parts):
-            continue
+    for md in iter_markdown_files(root):
         cur = md.parent
         while True:
             dirs.add(cur)
@@ -65,15 +73,39 @@ def _annotate(fm: dict[str, Any]) -> str:
         marks.append("✓ human-reviewed")
     elif tier == "unverified":
         marks.append("unverified")
+    ss = stale_state(fm)
+    if ss == "stale":
+        marks.append("stale")
+    elif ss == "malformed":
+        marks.append("malformed stale_after")
     return f"  _({', '.join(marks)})_" if marks else ""
 
 
-def regenerate(bundle_root: Path, *, okf_version: str = "0.2") -> list[str]:
+def _dir_has_concepts(directory: Path, bundle_root: Path) -> bool:
+    for md in iter_markdown_files(directory):
+        if md.name in RESERVED:
+            continue
+        try:
+            if Document.load(md).is_concept():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def regenerate(
+    bundle_root: Path,
+    *,
+    okf_version: str = OKF_VERSION,
+    force_version: bool = False,
+) -> list[str]:
     bundle_root = Path(bundle_root)
     written: list[str] = []
     # deepest first, so a parent can describe a child it has already indexed
-    directories = sorted(_dirs_with_docs(bundle_root),
-                         key=lambda p: (-len(p.relative_to(bundle_root).parts), str(p)))
+    directories = sorted(
+        _dirs_with_docs(bundle_root),
+        key=lambda p: (-len(p.relative_to(bundle_root).parts), str(p)),
+    )
     dir_desc: dict[Path, str] = {}
 
     for directory in directories:
@@ -83,14 +115,18 @@ def regenerate(bundle_root: Path, *, okf_version: str = "0.2") -> list[str]:
         for child in sorted(directory.iterdir()):
             if child.name.startswith("."):
                 continue
+            if not is_within_root(child, bundle_root):
+                continue
             if child.is_dir():
-                if (child / INDEX).exists() or any(child.rglob("*.md")):
+                if (child / INDEX).exists() or _dir_has_concepts(child, bundle_root):
                     subdirs.append((child.name, f"{child.name}/{INDEX}",
                                     dir_desc.get(child, "")))
             elif child.suffix == ".md" and child.name not in RESERVED:
                 try:
                     doc = Document.load(child)
                 except Exception:
+                    continue
+                if not doc.is_concept():
                     continue
                 fm = doc.frontmatter
                 groups[str(fm.get("type") or "Other")].append((
@@ -99,14 +135,18 @@ def regenerate(bundle_root: Path, *, okf_version: str = "0.2") -> list[str]:
                     str(fm.get("description") or "") + _annotate(fm),
                 ))
 
-        if not groups and not subdirs:
+        is_root = directory == bundle_root
+        if not groups and not subdirs and not is_root:
             continue
 
         lines: list[str] = []
-        is_root = directory == bundle_root
         if is_root:
-            version = _root_version(directory / INDEX) or okf_version
-            lines += ["---", f'okf_version: "{version}"', "---", ""]
+            root_fm = _root_frontmatter(directory / INDEX, bundle_root)
+            if force_version or not root_fm.get("okf_version"):
+                root_fm = {"okf_version": str(okf_version), **{k: v for k, v in root_fm.items() if k != "okf_version"}}
+            else:
+                root_fm["okf_version"] = str(root_fm["okf_version"])
+            lines += ["---", dump_yaml(root_fm), "---", ""]
 
         if subdirs:
             lines += ["# Subdirectories", ""]

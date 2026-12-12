@@ -1,22 +1,10 @@
-"""Build the concept graph from an OKF bundle.
+"""Build the concept graph from an OKF v0.3 bundle.
 
 Emits two artifacts from one pass:
 
   graph.json  the machine entry point — typed edges + adjacency index, small
               enough for an agent to load whole before opening any concept.
   viz.html    the human entry point — same data, rendered with Cytoscape.
-
-Fixes three defects in the reference implementation this format ships with:
-
-  1. Bundle-absolute links (`](/tables/orders.md)`), which SPEC §6.1 calls the
-     *recommended* form, were skipped entirely — silently orphaning every
-     concept that used them.
-  2. Relationships expressed in frontmatter (`sources[].resource`,
-     `executor.resource`, `attester.resource`, `computation`) produced no
-     edges, so derivation — the most valuable relation in the bundle — was
-     invisible.
-  3. `log.md` was walked as a concept, contradicting §3.1's reserved-filename
-     rule and adding a junk node.
 """
 
 from __future__ import annotations
@@ -25,21 +13,33 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .document import (
+    OKF_VERSION,
     PATH_FIELDS,
     PATH_SUBFIELDS,
+    allows_v02_root_fallback,
+    bundle_okf_version,
+    current_verified,
     is_stale,
     iter_concepts,
     normalize_sources,
+    normalize_tags,
     normalize_verified,
+    stale_state,
     status_of,
     trust_tier,
     utc_now,
 )
 
-# Markdown links whose target is a .md file, optional #fragment.
+# Inline markdown links whose target is a .md file, optional #fragment.
 _LINK_RE = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+?\.md)(?:#[^)\s]*)?\s*\)")
+# Reference-style markdown link definitions: `[label]: target.md`
+_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*<?([^>\s]+?\.md)(?:#[^>\s]*)?>?", re.M)
+_REF_USE_RE = re.compile(r"\[[^\]]+\]\[([^\]]*)\]")
+# URI scheme check (RFC 3986)
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 # Fenced code blocks are stripped before link extraction so example markdown
 # inside a ```` ``` ```` fence does not manufacture edges.
 _FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
@@ -48,6 +48,7 @@ EDGE_KINDS = {
     "links_to": {"label": "links to", "color": "#94a3b8", "style": "solid"},
     "derives_from": {"label": "derives from", "color": "#8b5cf6", "style": "dashed"},
     "computes_with": {"label": "computes with", "color": "#f59e0b", "style": "solid"},
+    "superseded_by": {"label": "superseded by", "color": "#ec4899", "style": "dashed"},
     "depends_on": {"label": "depends on", "color": "#0ea5e9", "style": "dotted"},
 }
 
@@ -89,58 +90,75 @@ def _strip_fences(body: str) -> str:
     return _FENCE_RE.sub("", body)
 
 
-def _normalize(parts: list[str]) -> str:
+def _extract_body_links(body: str) -> list[str]:
+    clean = _strip_fences(body)
+    targets = list(_LINK_RE.findall(clean))
+    ref_defs = {k.strip().casefold(): v for k, v in _REF_DEF_RE.findall(clean)}
+    if ref_defs:
+        for m in _REF_USE_RE.finditer(clean):
+            key = m.group(1).strip().casefold()
+            if key and key in ref_defs:
+                targets.append(ref_defs[key])
+    return targets
+
+
+def _normalize_in_bundle(parts: list[str]) -> str | None:
+    """Resolve path segments strictly inside the bundle root.
+
+    Returns None if `..` escapes above the bundle root (§6: values resolving
+    outside the bundle root are external).
+    """
     out: list[str] = []
     for part in parts:
         if part in ("", "."):
             continue
         if part == "..":
-            if out:
-                out.pop()
+            if not out:
+                return None
+            out.pop()
             continue
         out.append(part)
+    if not out:
+        return None
     cid = "/".join(out)
     return cid[:-3] if cid.endswith(".md") else cid
 
 
 def resolve_target(raw: str, doc_id: str, ids: set[str], *,
                    root_fallback: bool = False) -> str | None:
-    """Resolve a link/path target to a concept id, or None.
+    """Resolve a link/path target to a concept id, or None (OKF v0.3 §6).
 
-    Accepts every form SPEC §6.2 allows: an absolute URL (rejected — external),
-    a bundle-relative path beginning with `/`, or a path relative to the
-    document's own directory.
+    Resolution order (§6):
+    1. A value with a URI scheme (e.g. `https:`, `mailto:`) is external -> None.
+    2. A value starting with `/` resolves from the bundle root.
+    3. Any other value resolves from the directory of the file containing it.
 
-    `root_fallback` additionally tries the target as bundle-root-relative when
-    doc-relative resolution misses. Frontmatter path fields need this: the
-    reference bundles write `sources[].resource: policies/margin-standard.md`
-    from a doc in `metrics/`, meaning it root-relative despite the absent
-    leading slash. Body links do not get the fallback — markdown link
-    semantics are unambiguously doc-relative, and guessing there would
-    manufacture edges an author never wrote.
+    A path escaping above the bundle root (`..`) is external and returns None.
+    `root_fallback` implements the §12.1 compatibility fallback for v0.2 or
+    unversioned bundles only.
     """
-    if not raw or "://" in raw or raw.startswith(("mailto:", "#")):
+    if not raw or raw.startswith("#") or _SCHEME_RE.match(raw):
         return None
-    target = raw.split("#", 1)[0].strip()
+    target = unquote(raw.split("#", 1)[0].split("?", 1)[0].strip())
     if not target:
         return None
 
     if target.startswith("/"):
-        cid = _normalize(target.lstrip("/").split("/"))
-        return cid if cid in ids else None
+        cid = _normalize_in_bundle(target.lstrip("/").split("/"))
+        return cid if cid and cid in ids else None
 
-    cid = _normalize(doc_id.split("/")[:-1] + target.split("/"))
-    if cid in ids:
+    cid = _normalize_in_bundle(doc_id.split("/")[:-1] + target.split("/"))
+    if cid and cid in ids:
         return cid
-    if root_fallback:
-        cid = _normalize(target.split("/"))
-        if cid in ids:
-            return cid
+    if root_fallback and not target.startswith(".."):
+        cid_root = _normalize_in_bundle(target.split("/"))
+        if cid_root and cid_root in ids:
+            return cid_root
     return None
 
 
 def _path_relations(fm: dict[str, Any]) -> list[tuple[str, str]]:
-    """(kind, raw_target) pairs carried in frontmatter."""
+    """(kind, raw_target) pairs carried in frontmatter (§6.2, §6.4)."""
     out: list[tuple[str, str]] = []
     for src in normalize_sources(fm):
         res = src.get("resource")
@@ -148,8 +166,9 @@ def _path_relations(fm: dict[str, Any]) -> list[tuple[str, str]]:
             out.append(("derives_from", res))
     for key in PATH_FIELDS:
         val = fm.get(key)
-        if isinstance(val, str):
-            out.append(("computes_with", val))
+        if isinstance(val, str) and val.strip():
+            kind = "superseded_by" if key == "superseded_by" else "computes_with"
+            out.append((kind, val))
     for key, sub in PATH_SUBFIELDS.items():
         val = fm.get(key)
         if isinstance(val, dict) and isinstance(val.get(sub), str):
@@ -162,6 +181,9 @@ def build(bundle_root: Path, *, name: str | None = None,
     bundle_root = Path(bundle_root)
     if not bundle_root.is_dir():
         raise FileNotFoundError(f"bundle not found: {bundle_root}")
+
+    declared_version = bundle_okf_version(bundle_root)
+    use_v02_fallback = allows_v02_root_fallback(declared_version)
 
     docs = dict(iter_concepts(bundle_root))
     ids = set(docs)
@@ -186,22 +208,26 @@ def build(bundle_root: Path, *, name: str | None = None,
         body = doc.body or ""
         bodies[cid] = body
 
-        for raw in _LINK_RE.findall(_strip_fences(body)):
+        for raw in _extract_body_links(body):
             target = resolve_target(raw, cid, ids)
             if target:
                 add_edge(cid, target, "links_to")
-            elif not raw.startswith(("http", "mailto:")) and not raw.endswith("index.md"):
+            elif not _SCHEME_RE.match(raw) and not raw.endswith("index.md"):
                 unresolved.append({"from": cid, "target": raw})
 
         for kind, raw in _path_relations(fm):
-            target = resolve_target(raw, cid, ids, root_fallback=True)
+            target = resolve_target(raw, cid, ids, root_fallback=use_v02_fallback)
             if target:
                 add_edge(cid, target, kind)
 
-        tags = fm.get("tags") or []
-        if not isinstance(tags, list):
-            tags = [str(tags)]
+        tags = normalize_tags(fm)
         gen = fm.get("generated") if isinstance(fm.get("generated"), dict) else {}
+        sup_raw = str(fm.get("superseded_by") or "").strip()
+        sup_target = (
+            resolve_target(sup_raw, cid, ids, root_fallback=use_v02_fallback)
+            if sup_raw else None
+        )
+        s_state = stale_state(fm)
 
         nodes.append({
             "id": cid,
@@ -209,14 +235,17 @@ def build(bundle_root: Path, *, name: str | None = None,
             "type": str(fm.get("type") or "Unknown"),
             "description": str(fm.get("description") or ""),
             "resource": str(fm.get("resource") or ""),
-            "tags": [str(t) for t in tags],
+            "tags": tags,
             "dir": cid.rsplit("/", 1)[0] if "/" in cid else "",
             "status": status_of(fm),
+            "superseded_by": sup_target or sup_raw,
             "trust_tier": trust_tier(fm),
             "stale": is_stale(fm),
+            "stale_state": s_state,
             "stale_after": str(fm.get("stale_after") or ""),
             "generated": gen or {},
             "verified": normalize_verified(fm),
+            "verified_current": current_verified(fm),
             "sources": normalize_sources(fm),
             "color": TYPE_PALETTE.get(str(fm.get("type") or ""), DEFAULT_COLOR),
             # Body length is a weak signal, so keep its influence narrow: a
@@ -242,8 +271,8 @@ def build(bundle_root: Path, *, name: str | None = None,
         by_kind[e["kind"]] = by_kind.get(e["kind"], 0) + 1
 
     return {
-        "okf_version": "0.2",
-        "generator": "okf-skill/0.1",
+        "okf_version": declared_version or OKF_VERSION,
+        "generator": "okf-skill/0.2",
         "bundle": name or bundle_root.resolve().name,
         "generated_at": utc_now(),
         "reading_note": (
@@ -265,6 +294,7 @@ def build(bundle_root: Path, *, name: str | None = None,
                 for tier in ("unverified", "machine-confirmed", "human-reviewed")
             },
             "stale": sum(1 for n in nodes if n["stale"]),
+            "stale_malformed": sum(1 for n in nodes if n["stale_state"] == "malformed"),
         },
         "orphans": orphans,
         "unresolved_links": unresolved[:200],
@@ -302,7 +332,7 @@ def add_dependency_edges(scan: dict[str, Any], docs: dict[str, Any], add_edge) -
 # in the concept file. They are dropped from graph.json: full `sources` alone
 # ran to ~74% of the file on a well-anchored bundle, which defeats the point of
 # a topology index small enough to load whole before opening any concept.
-_HEAVY_NODE_FIELDS = ("sources", "generated", "verified", "color", "size")
+_HEAVY_NODE_FIELDS = ("sources", "generated", "verified", "verified_current", "color", "size")
 
 
 def lean(graph: dict[str, Any]) -> dict[str, Any]:
