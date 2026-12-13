@@ -14,6 +14,7 @@ regex, a parser or git can answer is answered here instead.
   okf graph     build graph.json + viz.html
   okf verify    cross-check source anchors against the code (§5.2)
   okf validate  OKF v0.3 conformance check (§11)
+  okf diagrams  audit Mermaid fences and run mermaid-design static checks
   okf upgrade   migrate an existing bundle to a newer OKF spec version
   okf state     record a scan / list concepts dirtied since it
   okf log       prepend an entry to log.md (§9)
@@ -30,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okfkit import context as context_mod
+from okfkit import diagrams as diagrams_mod    # noqa: E402
 from okfkit import graph as graph_mod          # noqa: E402
 from okfkit import index as index_mod          # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
@@ -225,6 +227,62 @@ def cmd_validate(a: argparse.Namespace) -> int:
     elif report["warnings"]:
         print(f"  ({len(report['warnings'])} warnings; pass --warnings to see them)")
     return 0 if report["conformant"] else 1
+
+
+def cmd_diagrams(a: argparse.Namespace) -> int:
+    try:
+        report = diagrams_mod.audit(
+            Path(a.bundle),
+            repo_root=Path(a.repo).resolve(),
+            run_checker=a.check,
+        )
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if a.json:
+        _out(report, True)
+        if a.check and any(r.get("ran") and not r.get("ok") for r in report["checker_results"]):
+            return 1
+        return 0
+
+    skill = report["mermaid_design_skill"] or f"(not installed — see {report['mermaid_design_repo']})"
+    print(f"mermaid-design  {skill}")
+    print(f"diagrams        {report['total_diagrams']} block(s) across "
+          f"{len(report['concepts_with_diagrams'])} concept(s)")
+
+    if not a.missing:
+        for item in report["concepts_with_diagrams"]:
+            grams = ", ".join(b["grammar"] or "empty" for b in item["blocks"])
+            print(f"  {item['concept']}  [{item['type']}]  {len(item['blocks'])} fence(s): {grams}")
+
+    if report["hygiene_warnings"] and not a.missing:
+        print(f"\nhygiene warnings ({len(report['hygiene_warnings'])}):")
+        for w in report["hygiene_warnings"][:40]:
+            print(f"  {w['concept']}: {w['warning']}")
+
+    if report["missing_candidates"]:
+        print(f"\nrecommended diagrams to author with mermaid-design ({len(report['missing_candidates'])}):")
+        for m in report["missing_candidates"][:40]:
+            print(f"  {m['concept']}  [{m['type']}]  → {m['blueprint']} ({m['grammar']})")
+
+    if a.check:
+        if not report["mermaid_design_skill"]:
+            print(f"\nstatic check skipped: install mermaid-design from {report['mermaid_design_repo']}")
+        elif not report["checker_results"]:
+            print("\nstatic check: no mermaid blocks to check")
+        else:
+            failed = [r for r in report["checker_results"] if r.get("ran") and not r.get("ok")]
+            skipped = [r for r in report["checker_results"] if not r.get("ran")]
+            passed = len(report["checker_results"]) - len(failed) - len(skipped)
+            print(f"\nmermaid-design check: {passed} passed, {len(failed)} failed, {len(skipped)} skipped")
+            for r in failed:
+                print(f"  FAIL  {r['concept']}  (exit {r['exit_code']})")
+            for r in skipped:
+                print(f"  SKIP  {r['concept']}  ({r.get('reason', 'unavailable')})")
+            if failed:
+                return 1
+    return 0
 
 
 def cmd_upgrade(a: argparse.Namespace) -> int:
@@ -470,6 +528,14 @@ def main(argv: list[str] | None = None) -> int:
     common(sp, repo=False)
     sp.add_argument("--warnings", action="store_true", help="show warnings too")
     sp.set_defaults(func=cmd_validate)
+
+    sp = sub.add_parser("diagrams", help="audit Mermaid diagrams and run mermaid-design checks")
+    common(sp)
+    sp.add_argument("--check", action="store_true",
+                    help="run the installed mermaid-design static checker on concepts with diagrams")
+    sp.add_argument("--missing", action="store_true",
+                    help="show only high-value concepts lacking diagrams and suggested blueprints")
+    sp.set_defaults(func=cmd_diagrams)
 
     sp = sub.add_parser("upgrade", help="migrate a bundle to a newer OKF spec version")
     common(sp, repo=False)

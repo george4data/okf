@@ -41,7 +41,10 @@ Read [`reference/okf-v0.3.md`](reference/okf-v0.3.md) once per session before
 authoring. [`reference/concept-types.md`](reference/concept-types.md) has the
 type taxonomy and frontmatter templates;
 [`reference/authoring.md`](reference/authoring.md) is the brief to hand each
-authoring subagent.
+authoring subagent; [`reference/diagrams.md`](reference/diagrams.md) explains
+how to author and check Mermaid diagrams inside Markdown concepts using the
+companion [`mermaid-design`](https://github.com/george4data/mermaid-design)
+skill.
 
 ---
 
@@ -52,6 +55,7 @@ authoring subagent.
 | `create` | Full pipeline: scan → cluster → author → verify → emit |
 | `update` | Re-author only concepts whose sources changed |
 | `verify` | Re-check anchors against code; stamp or flag. No authoring |
+| `diagrams` | Audit Mermaid fences, suggest blueprints, and run `mermaid-design` static checks |
 | `upgrade` | Migrate an existing bundle from an older OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `context` | Retrieve complete concepts for a task as budgeted JSON |
 | `viz` | Rebuild `graph.json` + `viz.html` + indexes only |
@@ -123,13 +127,25 @@ Only read whole files for the few passages a concept actually quotes.
 Each author writes its assigned `.md` files and checks links against the planned
 concept ids. Local authoring uses the same evidence and quality requirements.
 
+**Diagrams in Markdown (via `mermaid-design`):** Keep every concept as plain
+Markdown (`.md`) — never shard concepts into `.html`. For spatial or ordered
+concepts (`Architecture`, `Workflow`, `Interface`, `Business Rule`, `Data Store`,
+complex `Subsystem` boundaries), author native ```` ```mermaid ```` fences using
+the [`mermaid-design`](https://github.com/george4data/mermaid-design) skill and
+[`reference/diagrams.md`](reference/diagrams.md) (including `accTitle:` and
+`accDescr:`, exact code literals, and grounded facts only). Skip diagrams where
+a list or table is clearer.
+
 ### A4. Verify against the code
 
 ```bash
 python3 "$OKF" verify --bundle docs/knowledge --repo . --stamp
+python3 "$OKF" diagrams --bundle docs/knowledge --repo . --check
 ```
 
 Verification checks anchor continuity, not whether prose is entailed by code.
+`diagrams --check` audits native Mermaid fences (checking `accTitle:` /
+`accDescr:` and running `mermaid-design`'s static checker when installed).
 Read the cited implementation to review meaning before stamping.
 First run records an `anchor_sha` per source and stamps
 `verified: [{by: "process:okf-verify/0.1", at: "<utc-timestamp>"}]` — the
@@ -167,7 +183,9 @@ This prints exactly three things that matter:
 
 - **affected concepts** — sources changed. Review these and linked dependents
   whose assumptions may also have changed; re-author where needed (updating
-  `generated.at` for meaningful content edits).
+  `generated.at` for meaningful content edits). When updating an existing
+  Mermaid fence, follow `mermaid-design`'s targeted-edit rule: preserve existing
+  node IDs and untouched lines, and update `accDescr:` if behavior changed.
 - **orphaned concepts** — sources gone. Set `status: deprecated`, add
   `superseded_by: <path>` when a replacement concept exists (§5.4), and explain
   what replaced them. Never delete a concept; the bundle keeps its history.

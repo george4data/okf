@@ -84,6 +84,9 @@ a.internal { cursor: pointer; text-decoration: underline dotted; }
 #body th, #body td { border: 1px solid var(--line); padding: 4px 7px; text-align: left; }
 #body pre { background: var(--chip); padding: 10px; border-radius: 6px;
   overflow-x: auto; font-size: 12px; }
+#body .mermaid { background: var(--chip); padding: 12px; border-radius: 6px;
+  overflow-x: auto; margin: 10px 0; }
+#body .mermaid svg { max-width: 100%; height: auto; }
 #body code { background: var(--chip); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
 #body pre code { background: none; padding: 0; }
 #body h1 { font-size: 16px; } #body h2 { font-size: 14px; }
@@ -354,6 +357,23 @@ _JS = r"""
           a.target = "_blank"; a.rel = "noopener";
         }
       });
+      if (typeof mermaid !== "undefined") {
+        var mNodes = [];
+        bodyEl.querySelectorAll("pre > code.language-mermaid").forEach(function (code) {
+          var div = document.createElement("div");
+          div.className = "mermaid";
+          div.textContent = code.textContent || "";
+          code.parentNode.replaceWith(div);
+          mNodes.push(div);
+        });
+        if (mNodes.length) {
+          try {
+            var isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+            mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: isDark ? "dark" : "neutral" });
+            mermaid.run({ nodes: mNodes });
+          } catch (e) {}
+        }
+      }
     } else {
       bodyEl.textContent = md;
     }
@@ -496,6 +516,7 @@ _TEMPLATE = """<!DOCTYPE html>
 -->
 <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.28.1/dist/cytoscape.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <style>__CSS__</style>
 </head>
 <body>

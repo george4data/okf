@@ -111,9 +111,16 @@ prefix; `not:` is retained here for compatibility), and it is the highest-value
 thing you can add. Include it whenever you had to correct your own first
 assumption while reading.
 
-## Style
+## Style & diagrams
 
-Structural markdown over prose: headings, short lists, tables, fenced code.
+Structural markdown over prose: headings, short lists, tables, fenced code, and
+native ```` ```mermaid ```` diagrams where visual structure beats prose. Keep
+concepts strictly in `.md` (no HTML diagram shards). For architecture topology,
+workflows, request/response sequences, branching rules, and data pipelines,
+invoke the [`mermaid-design`](https://github.com/george4data/mermaid-design)
+skill (or follow [`reference/diagrams.md`](diagrams.md)): one native `mermaid`
+fence per view, `accTitle:` and `accDescr:` right after the declaration, quoted
+flowchart labels, stable node IDs, exact code literals, and no invented nodes.
 Concrete names over categories — `create_session` beats "the relevant helper".
 `description` must be one sentence and load-bearing; it is reused verbatim in
 the generated `index.md` and is often all a reader sees before deciding whether

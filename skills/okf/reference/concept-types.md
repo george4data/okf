@@ -117,9 +117,12 @@ duplication is worth calling out explicitly.
 ### Workflow
 
 Cross-cutting flows are what nobody documents and everybody needs. Find
-candidates in the scan's co-change table.
+candidates in the scan's co-change table. Pair `# Steps` with a native
+`mermaid-design` diagram (`process` or `request-response` blueprint; see
+[`reference/diagrams.md`](diagrams.md)) when ordering, replies, or failure
+branches matter.
 
-```markdown
+````markdown
 ---
 type: Workflow
 title: Checkout
@@ -134,9 +137,32 @@ sources:
     anchor: "def post_checkout"
 ---
 
+# Flow
+
+```mermaid
+sequenceDiagram
+    accTitle: Checkout payment flow
+    accDescr: Checkout validates cart stock, captures payment with the PSP, and confirms the order; PSP failure leaves a 15-minute cart hold without creating an order.
+    participant client as Client
+    participant checkout as Checkout API
+    participant cart as Cart
+    participant psp as Payment PSP
+    client->>checkout: POST /checkout
+    checkout->>cart: Validate price and stock
+    cart-->>checkout: Cart held
+    checkout->>psp: Authorize payment
+    alt Payment authorized
+        psp-->>checkout: Captured
+        checkout-->>client: 201 Order confirmed
+    else PSP rejected
+        psp-->>checkout: Declined
+        checkout-->>client: 402 Payment required (hold expires in 15 min)
+    end
+```
+
 # Steps
 
-1. **Validate cart** — [cart](../subsystems/cart.md) rechecks price and stock.
+1. **Validate cart** — [cart](../subsystems/cart.md) rechecks price and stock.[^checkout-handler]
 2. **Authorize payment** — [payments](../subsystems/payments.md) calls the PSP.
 3. ...
 
@@ -147,7 +173,7 @@ sources:
 | step 2 | cart held, no order | user retries; hold expires in 15 min |
 
 [^checkout-handler]: checkout handler
-```
+````
 
 ### Decision
 

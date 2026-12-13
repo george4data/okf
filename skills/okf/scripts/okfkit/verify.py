@@ -46,6 +46,7 @@ from .document import (
     status_of,
     utc_now,
 )
+from .diagrams import extract_mermaid_blocks
 from .graph import resolve_target
 
 VERIFIER = "process:okf-verify/0.1"
@@ -423,6 +424,16 @@ def validate(bundle_root: Path) -> dict[str, Any]:
                         "file": rel,
                         "warning": f"§6.2: `{field_name}: {val}` resolves only from bundle root; prefix with `/` in OKF v0.3",
                     })
+
+        # Mermaid fence hygiene warnings (matches mermaid-design guidelines; never fails conformance).
+        for mb in extract_mermaid_blocks(doc.body):
+            if mb["empty"]:
+                warnings.append({"file": rel, "warning": f"mermaid block {mb['block']}: empty mermaid fence"})
+            else:
+                if not mb["acc_title"]:
+                    warnings.append({"file": rel, "warning": f"mermaid block {mb['block']}: missing `accTitle:` (mermaid-design)"})
+                if not mb["acc_descr"]:
+                    warnings.append({"file": rel, "warning": f"mermaid block {mb['block']}: missing `accDescr:` (mermaid-design)"})
 
         # §10: Attested Computation checks (non-attestable warnings per §10.2–10.3 / §11.2).
         if str(fm.get("type")).strip() == "Attested Computation":

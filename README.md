@@ -119,6 +119,7 @@ replace an existing install (the old one is kept as `okf.bak`).
 | `/okf update` | Re-author only the concepts whose sources changed |
 | `/okf upgrade` | Migrate an existing bundle to a newer OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `/okf context` | Retrieve task-focused concepts as budgeted JSON |
+| `/okf diagrams` | Audit Mermaid fences, suggest `mermaid-design` blueprints, and run static checks |
 | `/okf verify` | Re-check every anchor against the code. No authoring |
 | `/okf viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
 
@@ -167,6 +168,39 @@ This skill targets [Open Knowledge Format v0.3](https://github.com/open-knowledg
   files without frontmatter or `type` (such as `README.md` or `SKILL.md`) are
   skipped as non-concepts and warned rather than failing conformance; `okf
   validate` also checks duplicate YAML keys and `log.md` rules.
+
+---
+
+## Diagrams in Markdown (with `mermaid-design`)
+
+Concepts stay plain Markdown (`.md`) so bundles remain 100% OKF v0.3
+conformant, git-diffable, and token-efficient for LLMs. For architecture
+topology, cross-subsystem workflows, request/response sequences, branching
+rules, and data models, `okf` leverages the companion
+[**`mermaid-design`**](https://github.com/george4data/mermaid-design) skill to
+author editorial native ```` ```mermaid ```` fences inside concept documents
+(see [`skills/okf/reference/diagrams.md`](skills/okf/reference/diagrams.md)):
+
+- **Native rendering everywhere:** Mermaid fences render directly on GitHub and
+  live inside `viz.html` (with clean code fallback when offline).
+- **LLM- and screen-reader-friendly:** Diagrams carry `accTitle:` and
+  `accDescr:` summaries right inside the fence, reuse stable node IDs, and
+  keep every component grounded in cited source lines.
+- **Deterministic auditing:** Run `okf diagrams` to inventory diagrams, list
+  high-value concepts missing diagrams with recommended `mermaid-design`
+  blueprints, and invoke `mermaid-design`'s static checker when installed:
+
+```bash
+python3 skills/okf/scripts/okf.py diagrams --bundle docs/knowledge --repo . --check
+```
+
+Install `mermaid-design` alongside `okf` (optional, recommended):
+
+```bash
+npx skills add george4data/mermaid-design
+# or for Antigravity:
+git clone https://github.com/george4data/mermaid-design.git ~/.gemini/config/plugins/mermaid-design
+```
 
 ---
 
@@ -246,6 +280,7 @@ okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
 okf verify     cross-check every source anchor against the code
 okf validate   OKF v0.3 conformance
+okf diagrams   audit Mermaid fences, suggest blueprints, and run mermaid-design checks
 okf upgrade    migrate an existing bundle to a newer OKF spec version (--dry-run supported)
 okf state      record a scan, or list the concepts dirtied since it
 okf log        prepend an entry to log.md

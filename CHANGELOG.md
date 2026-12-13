@@ -14,6 +14,12 @@ upgrade framework.
   framework supporting automatic chained upgrades (`0.1 -> 0.2 -> 0.3`) with
   `--dry-run`, automatic deterministic rewrites, structured review items, and
   extensible migration registration for future OKF versions.
+- `mermaid-design` (`https://github.com/george4data/mermaid-design`) integration
+  for native Markdown Mermaid diagrams: `okf diagrams` CLI + `okfkit/diagrams.py`
+  (inventory, blueprint recommendations, hygiene checks, and automatic
+  delegation to `mermaid-design`'s static checker when installed),
+  `skills/okf/reference/diagrams.md`, Mermaid hygiene warnings in `validate`,
+  and live offline-safe Mermaid rendering inside `viz.html`.
 - `Workflow C — /okf upgrade` in `SKILL.md` for safely upgrading existing
   knowledge bundles.
 - OKF v0.3 bundle metadata support (`title`, `description`, `license`) in root
