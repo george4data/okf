@@ -9,6 +9,8 @@ regex, a parser or git can answer is answered here instead.
   okf init      scaffold a bundle in a working directory
   okf scan      passes 0-4: census, structure, git history, docs, clusters
   okf skeleton  compress source files for an authoring agent to read
+  okf add       create a concept that is valid OKF v0.3, or refuse
+  okf set       change a concept, touching only the values that changed
   okf context   retrieve complete concepts as budgeted JSON
   okf index     regenerate index.md at every level (§8)
   okf graph     build graph.json + viz.html
@@ -39,7 +41,11 @@ from okfkit import skeleton as skel_mod        # noqa: E402
 from okfkit import state as state_mod          # noqa: E402
 from okfkit import upgrade as upgrade_mod      # noqa: E402
 from okfkit import verify as verify_mod        # noqa: E402
-from okfkit.document import OKF_VERSION, dump_yaml, utc_now  # noqa: E402
+from okfkit import write as write_mod          # noqa: E402
+from okfkit import yamlsrc                     # noqa: E402
+from okfkit.document import (                  # noqa: E402
+    OKF_VERSION, OKFError, TOOL_ACTOR, dump_yaml, utc_now,
+)
 
 DEFAULT_BUNDLE = "docs/knowledge"
 
@@ -61,7 +67,7 @@ LOG_TEMPLATE = """# Bundle history
 
 ## {date}
 
-- **Initialization**: Bundle scaffolded by `okf-skill/0.2` (OKF v{version}) for `{repo}`.
+- **Initialization**: Bundle scaffolded by `{tool}` (OKF v{version}) for `{repo}`.
 """
 
 
@@ -96,7 +102,8 @@ def cmd_init(a: argparse.Namespace) -> int:
     log = bundle / "log.md"
     if not log.exists():
         log.write_text(
-            LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name, version=OKF_VERSION),
+            LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name, version=OKF_VERSION,
+                                tool=TOOL_ACTOR),
             encoding="utf-8",
         )
         created.append(str(log))
@@ -190,24 +197,139 @@ def cmd_graph(a: argparse.Namespace) -> int:
     return 0
 
 
+STATE_HELP = {
+    "ok": "every source matched, and the body cites them",
+    "partial": "has a source that cannot be matched mechanically; not stamped",
+    "uncited": "sources matched, but the body does not cite them properly; not stamped",
+    "failed": "a source changed, moved out of reach or is missing",
+    "no-sources": "nothing to check",
+}
+
+
+def _parse_value(key: str, raw: str):
+    """`[a, b]`, `{k: v}` and quoted text are YAML. Anything else is taken literally."""
+    if raw[:1] in ("[", "{", '"', "'"):
+        try:
+            return yamlsrc.load(f"v: {raw}\n")["v"]
+        except yamlsrc.YamlError as exc:
+            raise write_mod.Refused([f"{key}: {exc}"]) from exc
+    return raw if key in write_mod.TEXT_KEYS else yamlsrc.resolve_plain(raw)
+
+
+def _pairs(op: str, items: list[str]) -> list[tuple[str, str, object]]:
+    out = []
+    for item in items:
+        key, eq, raw = item.partition("=")
+        if not eq or not key.strip():
+            raise write_mod.Refused([f"`{item}` must look like KEY=VALUE"])
+        out.append((op, key.strip(), _parse_value(key.strip(), raw)))
+    return out
+
+
+def _read_arg(path: str) -> str:
+    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+
+
+def _report_write(result: dict, as_json: bool) -> int:
+    if as_json:
+        _out(result, True)
+        return 0
+    did = {"add": "added", "set": "updated"}[result["action"]]
+    if not result["written"]:
+        did = "nothing to change in" if result.get("changed") == [] else f"dry run; would have {did}"
+    print(f"{did} {result['id']}  ({result['path']})")
+    if result.get("changed"):
+        print(f"  changed: {', '.join(result['changed'])}")
+    for w in result["warnings"]:
+        print(f"  warn   {w}")
+    return 0
+
+
+def _refused(exc: write_mod.Refused, as_json: bool) -> int:
+    if as_json:
+        _out({"written": False, "problems": exc.problems}, True)
+    else:
+        print("refused; nothing was written:", file=sys.stderr)
+        for problem in exc.problems:
+            print(f"  {problem}", file=sys.stderr)
+    return 2
+
+
+def cmd_add(a: argparse.Namespace) -> int:
+    try:
+        fields: dict = {}
+        body = None
+        cid = a.id
+        if a.data:
+            try:
+                fields = json.loads(_read_arg(a.data))
+            except json.JSONDecodeError as exc:
+                raise write_mod.Refused([f"--data is not valid JSON: {exc}"]) from exc
+            if not isinstance(fields, dict):
+                raise write_mod.Refused(["--data must be a JSON object"])
+            body = fields.pop("body", None)
+            cid = cid or fields.pop("id", None)
+            if body is not None and not isinstance(body, str) or cid is not None and not isinstance(cid, str):
+                raise write_mod.Refused(["`id` and `body` must be text"])
+        for key in ("type", "title", "description", "status"):
+            if getattr(a, key) is not None:
+                fields[key] = getattr(a, key)
+        if a.tag:
+            fields["tags"] = a.tag
+        for op, key, value in _pairs("set", a.set):
+            write_mod.assign(fields, key, value, op)
+        if a.body_file:
+            body = _read_arg(a.body_file)
+        result = write_mod.add(Path(a.bundle), fields, body or "", cid=cid,
+                               by=a.by or write_mod.default_actor(), repo=Path(a.repo),
+                               dry_run=a.dry_run)
+    except write_mod.Refused as exc:
+        return _refused(exc, a.json)
+    return _report_write(result, a.json)
+
+
+def cmd_set(a: argparse.Namespace) -> int:
+    try:
+        changes = _pairs("set", a.set) + _pairs("append", a.append) \
+            + [("unset", key, None) for key in a.unset]
+        result = write_mod.update(
+            Path(a.bundle), a.id, changes=changes,
+            body=_read_arg(a.body_file) if a.body_file else None,
+            by=a.by or write_mod.default_actor(), minor=a.minor, repo=Path(a.repo),
+            dry_run=a.dry_run)
+    except write_mod.Refused as exc:
+        return _refused(exc, a.json)
+    return _report_write(result, a.json)
+
+
 def cmd_verify(a: argparse.Namespace) -> int:
-    report = verify_mod.verify(Path(a.bundle), Path(a.repo).resolve(), stamp=a.stamp)
+    report = verify_mod.verify(Path(a.bundle), Path(a.repo).resolve(),
+                               stamp=a.stamp, accept=a.accept)
     if a.json:
         _out(report, True)
         return 0
     print(f"checked {report['concepts']} concepts against {report['repo']}")
     for state, n in sorted(report["by_state"].items()):
-        print(f"  {state:<12} {n}")
-    problems = [r for r in report["results"] if r["state"] in ("failed", "relocated")]
-    for r in problems[:40]:
+        print(f"  {state:<12} {n:<4} {STATE_HELP.get(state, '')}".rstrip())
+    show = [r for r in report["results"] if r["state"] != "no-sources"
+            and (r["state"] != "ok" or any(c["verdict"] == "relocated" for c in r["sources"]))]
+    show.sort(key=lambda r: r["state"] != "failed")
+    for r in show[:40]:
         print(f"\n{r['concept']}  [{r['state']}]")
         for c in r["sources"]:
-            if c["verdict"] not in ("ok", "external"):
+            if c["verdict"] == "relocated" or not c["checked"]:
                 print(f"    {c['verdict']:<11} {c['resource']} — {c['detail']}")
-    if a.stamp:
+    if len(show) > 40:
+        print(f"\n… {len(show) - 40} more; use --json for all of them")
+    if a.stamp or a.accept:
         print(f"\nstamped {len(report['stamped'])} concept(s) as "
-              f"{verify_mod.VERIFIER}; rewrote {len(report['relocated'])} anchor(s)")
-    return 1 if report["by_state"].get("failed") else 0
+              f"{verify_mod.VERIFIER}; followed moved code in {len(report['relocated'])}")
+        if report["withdrawn"]:
+            print(f"withdrew an earlier stamp from {len(report['withdrawn'])}: "
+                  f"{', '.join(report['withdrawn'][:10])}")
+        for u in report["unwritable"]:
+            print(f"NOT WRITTEN {u['concept']}: {u['reason']}")
+    return 1 if report["by_state"].get("failed") or report["unwritable"] else 0
 
 
 def cmd_validate(a: argparse.Namespace) -> int:
@@ -302,6 +424,7 @@ def cmd_upgrade(a: argparse.Namespace) -> int:
             finish=not a.no_finish,
             log=not a.no_log,
             metadata=metadata or None,
+            repo_root=Path(a.repo),
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -517,11 +640,42 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--include-deprecated", action="store_true")
     sp.set_defaults(func=cmd_context)
 
+    def writing(sp):
+        common(sp)
+        sp.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                        help="set a field; dotted keys reach inside (sources.<id>.title)")
+        sp.add_argument("--body-file", help="read the body from a file, or - for stdin")
+        sp.add_argument("--by", help="who wrote this: human:<name>, or producer/version "
+                                     f"(default: $OKF_ACTOR, or {TOOL_ACTOR})")
+        sp.add_argument("--dry-run", action="store_true", help="check, but do not write")
+
+    sp = sub.add_parser("add", help="create a valid concept, or refuse")
+    writing(sp)
+    sp.add_argument("--id", help="path in the bundle without .md (default: <type>/<title>)")
+    for key in ("type", "title", "description", "status"):
+        sp.add_argument(f"--{key}")
+    sp.add_argument("--tag", action="append", default=[], help="repeat for more tags")
+    sp.add_argument("--data", help="JSON object of fields, with optional id and body; - for stdin")
+    sp.set_defaults(func=cmd_add)
+
+    sp = sub.add_parser("set", help="change a concept in place")
+    writing(sp)
+    sp.add_argument("id", help="concept id")
+    sp.add_argument("--append", action="append", default=[], metavar="KEY=VALUE",
+                    help="add an item to a list field, such as tags or sources")
+    sp.add_argument("--unset", action="append", default=[], metavar="KEY")
+    sp.add_argument("--minor", action="store_true",
+                    help="format, whitespace or link repair: keep generated.at (§5.2)")
+    sp.set_defaults(func=cmd_set)
+
     sp = sub.add_parser("verify", help="cross-check source anchors against code")
     common(sp)
+    sp.add_argument("--accept", action="append", default=[], metavar="ID",
+                    help="you re-read this concept's changed sources and it is right; "
+                         "record their new content (repeatable)")
     sp.add_argument("--stamp", action="store_true",
-                    help="record process:okf-verify on clean concepts and "
-                         "rewrite anchors that merely moved")
+                    help="record process:okf-verify where every source matched, "
+                         "follow code that moved, and withdraw stamps that no longer hold")
     sp.set_defaults(func=cmd_verify)
 
     sp = sub.add_parser("validate", help=f"OKF v{OKF_VERSION} conformance (§11)")
@@ -538,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(func=cmd_diagrams)
 
     sp = sub.add_parser("upgrade", help="migrate a bundle to a newer OKF spec version")
-    common(sp, repo=False)
+    common(sp)
     sp.add_argument("--from", dest="from_version",
                     help="override detected source version (e.g. 0.1, 0.2)")
     sp.add_argument("--to", dest="to_version", default=OKF_VERSION,
@@ -573,7 +727,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(func=cmd_finish)
 
     a = p.parse_args(argv)
-    return a.func(a)
+    try:
+        return a.func(a)
+    except (OKFError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

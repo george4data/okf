@@ -124,7 +124,8 @@ those positional paths must be **files**, not directories — a directory
 produces empty output and exit 0, which is silent, so check you got something.
 Only read whole files for the few passages a concept actually quotes.
 
-Each author writes its assigned `.md` files and checks links against the planned
+Each author creates its assigned concepts with `okf add` (see
+[Writing concepts](#writing-concepts)) and checks links against the planned
 concept ids. Local authoring uses the same evidence and quality requirements.
 
 **Diagrams in Markdown (via `mermaid-design`):** Keep every concept as plain
@@ -143,13 +144,28 @@ python3 "$OKF" verify --bundle docs/knowledge --repo . --stamp
 python3 "$OKF" diagrams --bundle docs/knowledge --repo . --check
 ```
 
-Verification checks anchor continuity, not whether prose is entailed by code.
+Verification checks that sources still say what they said, not whether the prose
+is entailed by them.
 `diagrams --check` audits native Mermaid fences (checking `accTitle:` /
 `accDescr:` and running `mermaid-design`'s static checker when installed).
 Read the cited implementation to review meaning before stamping.
-First run records an `anchor_sha` per source and stamps
-`verified: [{by: "process:okf-verify/0.1", at: "<utc-timestamp>"}]` — the
-machine-confirmed tier. Under OKF v0.3 §5.3, a verification event is only
+The first run records an `anchor_sha` per source. A concept is stamped
+`verified: [{by: "process:okf-verify/0.3", at: "<utc-timestamp>"}]` — the
+machine-confirmed tier — only when **every** source was opened and matched and
+the body cites them:
+
+| State | Meaning | Do |
+|---|---|---|
+| `ok` | all sources matched and cited | nothing |
+| `partial` | a source cannot be matched: a URL, a description, a folder, a whole file | cite lines where you can; otherwise leave it unstamped |
+| `uncited` | no valid footnote, or one that matches no source | fix the footnotes |
+| `failed` | a source changed, is missing, or its `anchor` is outside the cited lines | re-read the source |
+
+`--stamp` also withdraws an earlier okf-verify stamp that no longer holds. When
+a source `drifted`, re-read it, correct the concept, then record the new content
+with `verify --accept <concept-id>`. Never accept a concept you have not re-read.
+
+Under OKF v0.3 §5.3, a verification event is only
 current when `verified[].at >= generated.at`, so run `verify --stamp` *after*
 updating `generated.at`. Fix anything reported `missing` or `drifted` before
 finishing; those are claims pointing at code that does not exist as described.
@@ -249,6 +265,35 @@ distribution, and conformance.
 
 ---
 
+## Writing concepts
+
+Create and edit concepts with the toolkit, not by typing YAML. It refuses
+anything that breaks OKF v0.3, says why, and writes nothing in that case.
+
+```bash
+python3 "$OKF" add --bundle docs/knowledge --repo . --data - <<'JSON'
+{"id": "subsystems/session", "type": "Subsystem", "title": "Session handling",
+ "description": "Issues, validates and revokes user sessions as signed cookies.",
+ "sources": [{"id": "session-impl", "resource": "repo:src/auth/session.py#L40-L88",
+              "title": "Session creation", "anchor": "def create_session"}],
+ "body": "# How it works\n\nSessions are signed cookies.[^session-impl]\n"}
+JSON
+
+python3 "$OKF" set subsystems/session --bundle docs/knowledge --repo . \
+  --set 'description=...' --append tags=auth --body-file body.md
+```
+
+- `add` fills in `generated` and the `[^id]:` definitions, and never overwrites.
+- `set` changes only the values you name; comments and formatting survive. Lists
+  of sources are addressed by id: `--set sources.session-impl.title=...`.
+- `set` moves `generated.at`, which ends earlier verifications (§5.3). Use
+  `--minor` only for format, whitespace or link repair.
+- `--by human:<name>` when a person supplied the content (§7); otherwise it is
+  recorded as this tool. `verified` cannot be set here.
+- `--dry-run` checks without writing.
+
+---
+
 ## The frontmatter contract
 
 `type` is the only required key. These are the ones that earn their place for a
@@ -262,11 +307,11 @@ title: Session handling
 description: One sentence. Used verbatim in index.md, so make it load-bearing.
 tags: [auth, security]
 status: stable                                  # draft | stable | deprecated
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 stale_after: "2027-02-17"                       # omit if no review date is known
 sources:
   - id: session-impl                            # footnote label, keep stable
-    resource: src/auth/session.py#L40-L88
+    resource: repo:src/auth/session.py#L40-L88
     title: Session creation
     anchor: "def create_session"                # relocates when lines move
     author: "human:dana"                        # from git, a credibility signal
@@ -285,8 +330,10 @@ not:                                            # anti-knowledge; see below
 1. **Anchor every non-obvious claim.** End the sentence with `[^source-id]`
    matching a `sources[].id`, and add a `[^source-id]: Title` definition. That
    footnote is what makes the claim checkable.
-2. **Anchors are `path#Lx-Ly` plus an `anchor` string.** Line numbers rot; the
-   `anchor` text is what lets `okf verify` relocate a span that merely moved.
+2. **Code sources are `repo:path#Lx-Ly` plus an `anchor` string.** The `repo:`
+   scheme matters: OKF resolves a bare `src/...` from the concept's own folder.
+   `anchor` is text inside those lines. `okf verify` follows a span that merely
+   moved, and reports one whose content changed.
 3. **Cross-link cleanly** — prefer relative paths
    `[session handling](../subsystems/session.md)` so links render on GitHub as
    well as in OKF viewers. Both relative and `/`-rooted bundle paths are valid

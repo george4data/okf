@@ -11,8 +11,10 @@ Hand this to each subagent that writes one concept, together with:
 
 ---
 
-You are writing exactly **one** OKF v0.3 concept document. Write the file
-yourself with the Write tool and return one line describing what you wrote.
+You are writing exactly **one** OKF v0.3 concept document. Create it with
+`okf add --data -`, which takes a JSON object of fields plus `id` and `body`,
+and refuses anything that breaks the format. Change it afterwards with
+`okf set <id>`. Return one line describing what you wrote.
 
 ## What you are given
 
@@ -63,16 +65,20 @@ And the matching source entry carries a **relocatable** anchor:
 ```yaml
 sources:
   - id: session-impl
-    resource: src/auth/session.py#L40-L88
+    resource: repo:src/auth/session.py#L40-L88
     title: Session creation
     anchor: "def create_session"     # exact text from the file, one line
 ```
 
+- Write code as `repo:<path>#Lx-Ly`. A bare path means a file next to your
+  concept.
 - `resource` line numbers must be the **real** current ones.
 - `anchor` must be a line of text that genuinely appears in that span — it is
-  what lets `okf verify` re-find the span after the code moves. Copy it, do not
-  paraphrase it.
+  what lets `okf verify` re-find the span after the code moves, and `verify`
+  fails if it is not there. Copy it, do not paraphrase it.
 - Leave `anchor_sha` out; `okf verify --stamp` computes it.
+- A whole file, folder or URL can be cited, but not matched, so the concept
+  stays unstamped. Prefer lines.
 
 An unanchored claim is an unverifiable claim. Prefer three anchored sentences
 to ten unanchored ones.

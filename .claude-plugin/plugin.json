@@ -1,7 +1,7 @@
 {
   "name": "okf",
   "description": "Build, maintain, and upgrade an Open Knowledge Format (OKF v0.3) knowledge bundle for any codebase — architecture, subsystems, domain rules, interfaces, data, workflows and decisions as linked markdown concepts with provenance anchored to real source lines, plus a graph.json for agents and a viz.html for humans.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "George Pulinattu",
     "url": "https://github.com/george4data"

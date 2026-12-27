@@ -20,11 +20,14 @@ from typing import Any
 
 from .document import (
     OKF_VERSION,
+    TOOL_ACTOR,
+    allows_v02_root_fallback,
     bundle_okf_version,
     iter_concepts,
     normalize_sources,
     utc_now,
 )
+from .sources import locate
 
 STATE_DIR = ".okf"
 STATE_FILE = "state.json"
@@ -88,26 +91,20 @@ def head_commit(repo: Path) -> str:
         return ""
 
 
-def concept_sources(bundle_root: Path) -> dict[str, list[str]]:
+def concept_sources(bundle_root: Path, repo_root: Path) -> dict[str, list[str]]:
     """concept id → the repo paths it claims, from its `sources[]`."""
+    bundle_root, repo_root = Path(bundle_root), Path(repo_root)
+    fallback = allows_v02_root_fallback(bundle_okf_version(bundle_root))
     docs = dict(iter_concepts(bundle_root))
     ids = set(docs)
     owned: dict[str, list[str]] = {}
     for cid, doc in docs.items():
         paths: list[str] = []
         for s in normalize_sources(doc.frontmatter):
-            res = str(s.get("resource") or "")
-            if not res or "://" in res:
-                continue
-            p = res.split("#", 1)[0].strip().lstrip("/")
-            if not p:
-                continue
-            # Skip sources that point at another concept in this bundle; keep
-            # everything else, including repo markdown like README.md, which a
-            # blanket `.md` filter would wrongly drop from tracking.
-            if (p[:-3] if p.endswith(".md") else p) in ids:
-                continue
-            paths.append(p)
+            loc = locate(str(s.get("resource") or ""), doc_id=cid, bundle=bundle_root,
+                         repo=repo_root, ids=ids, root_fallback=fallback)
+            if loc.kind == "repo" and loc.rel:
+                paths.append(loc.rel)
         if paths:
             owned[cid] = sorted(set(paths))
     return owned
@@ -117,11 +114,11 @@ def record(bundle_root: Path, repo_root: Path, *, scan: dict[str, Any] | None = 
            note: str = "") -> dict[str, Any]:
     bundle_root, repo_root = Path(bundle_root), Path(repo_root)
     prev = load(bundle_root)
-    owned = concept_sources(bundle_root)
+    owned = concept_sources(bundle_root, repo_root)
 
     state = {
         "okf_version": bundle_okf_version(bundle_root) or OKF_VERSION,
-        "tool": "okf-skill/0.2",
+        "tool": TOOL_ACTOR,
         "repo_root": str(repo_root.resolve()),
         "created_at": prev.get("created_at") or utc_now(),
         "updated_at": utc_now(),
@@ -167,7 +164,7 @@ def dirty(bundle_root: Path, repo_root: Path) -> dict[str, Any]:
     added = sorted(p for p in now if p not in before)
     removed = sorted(p for p in before if p not in now)
 
-    owned = concept_sources(bundle_root)
+    owned = concept_sources(bundle_root, repo_root)
     changed_set = set(changed)
     affected: dict[str, list[str]] = {}
     for cid, claims in owned.items():

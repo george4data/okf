@@ -15,10 +15,13 @@ from typing import Any
 from .document import (
     Document,
     OKF_VERSION,
+    OKFError,
     RESERVED,
-    dump_yaml,
+    atomic_write,
+    edit_text,
     is_within_root,
     iter_markdown_files,
+    split_frontmatter,
     stale_state,
     status_of,
     trust_tier,
@@ -40,14 +43,26 @@ def _type_rank(t: str) -> tuple[int, str]:
     return (TYPE_ORDER.index(t), "") if t in TYPE_ORDER else (len(TYPE_ORDER), t)
 
 
-def _root_frontmatter(path: Path, bundle_root: Path) -> dict[str, Any]:
-    if not path.exists() or not is_within_root(path, bundle_root):
-        return {}
+def _root_text(path: Path, bundle_root: Path, okf_version: str, force: bool) -> str:
+    """The root `index.md` to build on, with its metadata intact (§8.1).
+
+    Raises `OKFError` if the metadata cannot be read. Regenerating the file
+    would otherwise delete it.
+    """
+    old = ""
+    if path.exists() and is_within_root(path, bundle_root):
+        old = path.read_text(encoding="utf-8")
     try:
-        doc = Document.load(path)
-    except Exception:
-        return {}
-    return dict(doc.frontmatter) if doc.has_frontmatter else {}
+        doc = Document.parse(old, path=path)
+        fm = dict(doc.frontmatter)
+        if force or not fm.get("okf_version"):
+            fm = {"okf_version": str(okf_version),
+                  **{k: v for k, v in fm.items() if k != "okf_version"}}
+        else:
+            fm["okf_version"] = str(fm["okf_version"])
+        return edit_text(old, fm)
+    except OKFError as exc:
+        raise OKFError(f"index.md: {exc}") from exc
 
 
 def _dirs_with_docs(root: Path) -> list[Path]:
@@ -100,6 +115,10 @@ def regenerate(
     force_version: bool = False,
 ) -> list[str]:
     bundle_root = Path(bundle_root)
+    # First, so that unreadable metadata stops the run before anything is written.
+    raw_fm, _ = split_frontmatter(
+        _root_text(bundle_root / INDEX, bundle_root, okf_version, force_version))
+    root_head = f"---\n{raw_fm}\n---"
     written: list[str] = []
     # deepest first, so a parent can describe a child it has already indexed
     directories = sorted(
@@ -141,12 +160,7 @@ def regenerate(
 
         lines: list[str] = []
         if is_root:
-            root_fm = _root_frontmatter(directory / INDEX, bundle_root)
-            if force_version or not root_fm.get("okf_version"):
-                root_fm = {"okf_version": str(okf_version), **{k: v for k, v in root_fm.items() if k != "okf_version"}}
-            else:
-                root_fm["okf_version"] = str(root_fm["okf_version"])
-            lines += ["---", dump_yaml(root_fm), "---", ""]
+            lines += [root_head, ""]
 
         if subdirs:
             lines += ["# Subdirectories", ""]
@@ -160,7 +174,7 @@ def regenerate(
                 lines.append(f"* [{title}]({link})" + (f" - {desc}" if desc else ""))
             lines.append("")
 
-        (directory / INDEX).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        atomic_write(directory / INDEX, "\n".join(lines).rstrip() + "\n")
         written.append(str((directory / INDEX).relative_to(bundle_root)))
 
         if not is_root:

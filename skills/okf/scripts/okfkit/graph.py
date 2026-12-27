@@ -17,10 +17,12 @@ from urllib.parse import unquote
 
 from .document import (
     OKF_VERSION,
+    TOOL_ACTOR,
     PATH_FIELDS,
     PATH_SUBFIELDS,
     allows_v02_root_fallback,
     bundle_okf_version,
+    code_path,
     current_verified,
     is_stale,
     iter_concepts,
@@ -47,6 +49,7 @@ _FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 EDGE_KINDS = {
     "links_to": {"label": "links to", "color": "#94a3b8", "style": "solid"},
     "derives_from": {"label": "derives from", "color": "#8b5cf6", "style": "dashed"},
+    "describes": {"label": "describes", "color": "#14b8a6", "style": "dashed"},
     "computes_with": {"label": "computes with", "color": "#f59e0b", "style": "solid"},
     "superseded_by": {"label": "superseded by", "color": "#ec4899", "style": "dashed"},
     "depends_on": {"label": "depends on", "color": "#0ea5e9", "style": "dotted"},
@@ -160,6 +163,8 @@ def resolve_target(raw: str, doc_id: str, ids: set[str], *,
 def _path_relations(fm: dict[str, Any]) -> list[tuple[str, str]]:
     """(kind, raw_target) pairs carried in frontmatter (§6.2, §6.4)."""
     out: list[tuple[str, str]] = []
+    if isinstance(fm.get("resource"), str):
+        out.append(("describes", fm["resource"]))
     for src in normalize_sources(fm):
         res = src.get("resource")
         if isinstance(res, str):
@@ -272,7 +277,7 @@ def build(bundle_root: Path, *, name: str | None = None,
 
     return {
         "okf_version": declared_version or OKF_VERSION,
-        "generator": "okf-skill/0.2",
+        "generator": TOOL_ACTOR,
         "bundle": name or bundle_root.resolve().name,
         "generated_at": utc_now(),
         "reading_note": (
@@ -314,9 +319,9 @@ def add_dependency_edges(scan: dict[str, Any], docs: dict[str, Any], add_edge) -
     owner: dict[str, str] = {}
     for cid, doc in docs.items():
         for src in normalize_sources(doc.frontmatter):
-            res = str(src.get("resource") or "").split("#", 1)[0]
-            if res and "://" not in res:
-                owner.setdefault(res.lstrip("/"), cid)
+            path = code_path(src.get("resource"))
+            if path:
+                owner.setdefault(path, cid)
 
     for src_file, targets in (scan.get("structure", {}).get("imports") or {}).items():
         a = owner.get(src_file.lstrip("/"))

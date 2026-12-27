@@ -3,6 +3,52 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — Unreleased
+
+Makes the core trustworthy: verification that means something, edits that change
+only what they should, and commands that write valid OKF v0.3 from the start.
+
+### Upgrade notes
+
+- **Expect fewer `machine-confirmed` concepts, and some new failures.** Earlier
+  releases stamped concepts that were never checked. The next
+  `okf verify --stamp` withdraws those stamps. Stamps by people are not touched.
+- Run `okf upgrade --repo <code root>` once to label code sources with `repo:`.
+  Bare paths are still read.
+- `okf verify --json`: concept states are now `ok`, `partial`, `uncited`,
+  `failed` and `no-sources`; each source has `checked`.
+
+### Fixed
+
+- **`verify` missed changed code.** If a span's content changed but its `anchor`
+  text survived, it was reported as moved, re-hashed and stamped. It is now
+  `drifted`, and `verify` exits 1.
+- **`verify --stamp` could destroy data.** Without PyYAML, block scalars in
+  frontmatter were mangled and lines dropped.
+- `verify --stamp` confirmed concepts whose sources were URLs, descriptions,
+  folders or whole files, or whose body cited nothing.
+- `verify --stamp` deleted its earlier events, which §5.3 keeps as history.
+- Regenerating `index.md`, or upgrading, erased bundle metadata that did not parse.
+- YAML is read with the 1.2 core schema (§4) with or without PyYAML: `no` is a
+  string and `12:30` is not 750.
+- `resource` links to other concepts are now edges in the graph (§6.4).
+
+### Added
+
+- `okf add` and `okf set`: create and edit concepts, refusing anything that
+  breaks the contract, including a custom `status` that would hide a concept.
+- `okf verify --accept <id>`: record that a changed source was re-read.
+- `okf validate` warns about missing, unmatched, undefined and duplicate
+  citations, and about bare repo paths.
+- `repo:<path>` for code sources, because §6 resolves a bare path from the
+  concept's own directory. `okf upgrade` rewrites existing ones.
+
+### Changed
+
+- Edits to existing files keep comments, quoting and layout of every value that
+  did not change (§4). If that cannot be guaranteed, the file is left alone.
+- An `anchor` must be inside the cited lines when they are first recorded.
+
 ## [0.2.0] — 2026-12-12
 
 Upgraded to Open Knowledge Format (OKF) v0.3 and added a versioned bundle

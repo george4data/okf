@@ -44,10 +44,10 @@ title: Session handling
 description: Issues, validates and revokes user sessions as signed cookies.
 tags: [auth, security]
 status: stable
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: session-impl
-    resource: src/auth/session.py#L40-L88
+    resource: repo:src/auth/session.py#L40-L88
     title: Session creation
     anchor: "def create_session"
     author: "human:dana"
@@ -92,10 +92,10 @@ title: Refund eligibility window
 description: Orders are refundable for 30 days after delivery, with two exceptions.
 tags: [billing, policy]
 status: stable
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: refund-check
-    resource: src/billing/refunds.py#L112-L140
+    resource: repo:src/billing/refunds.py#L112-L140
     title: eligibility check
     anchor: "def is_refundable"
 ---
@@ -129,10 +129,10 @@ title: Checkout
 description: Cart submission through payment capture to order confirmation.
 tags: [checkout, payments]
 status: stable
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: checkout-handler
-    resource: src/api/checkout.py#L22-L96
+    resource: repo:src/api/checkout.py#L22-L96
     title: checkout handler
     anchor: "def post_checkout"
 ---
@@ -184,10 +184,10 @@ title: Signed cookies over server-side sessions
 description: Why session state is a signed cookie rather than a Redis-backed store.
 tags: [auth, adr]
 status: stable
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 sources:
   - id: adr-0007
-    resource: docs/adr/0007-sessions.md
+    resource: repo:docs/adr/0007-sessions.md
     title: ADR-0007
 ---
 
@@ -214,7 +214,7 @@ title: Error handling
 description: Errors are raised as typed exceptions and mapped to responses at the edge.
 tags: [conventions]
 status: stable
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
 not:
   - term: "handlers return error tuples"
     why: "three legacy handlers in api/legacy/ still do; the rest do not"

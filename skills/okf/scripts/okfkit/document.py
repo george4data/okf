@@ -1,24 +1,31 @@
 """OKF v0.3 document model: frontmatter parsing, timestamps, trust tiers, staleness.
 
-Dependency-light on purpose. Uses PyYAML when available, and falls back to a
-small stdlib parser/serializer that covers the subset of YAML OKF frontmatter
-uses (scalars, inline mappings, block mappings, block/inline sequences).
+Dependency-light on purpose. Reads with PyYAML when available, and otherwise
+with the stdlib parser in `yamlsrc`, which raises on YAML it does not support
+instead of guessing. All writes to existing files go through `Document.save`,
+which edits only the values that changed (§4).
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 try:  # pragma: no cover - environment dependent
     import yaml as _yaml
 except ImportError:  # pragma: no cover
     _yaml = None
 
+from . import yamlsrc
+
 OKF_VERSION = "0.3"
+TOOL_ACTOR = "okf-skill/0.3"
 DELIM = "---"
 RESERVED = {"index.md", "log.md"}
 
@@ -114,361 +121,104 @@ def format_utc(dt: _dt.datetime) -> str:
 
 
 # --------------------------------------------------------------------------
-# Minimal YAML fallback (parse + dump)
+# YAML (1.2 core schema, §4)
 # --------------------------------------------------------------------------
 
-_INLINE_MAP = re.compile(r"^\{(.*)\}$", re.S)
-_INLINE_SEQ = re.compile(r"^\[(.*)\]$", re.S)
-
-
-def _coerce(raw: str) -> Any:
-    s = raw.strip()
-    if not s:
-        return ""
-    if (s[0] == s[-1]) and s[0] in "\"'" and len(s) >= 2:
-        inner = s[1:-1]
-        if s[0] == '"':
-            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
-        else:
-            inner = inner.replace("''", "'")
-        return inner
-    m = _INLINE_MAP.match(s)
-    if m:
-        return _parse_inline_pairs(m.group(1))
-    m = _INLINE_SEQ.match(s)
-    if m:
-        return [_coerce(p) for p in _split_top(m.group(1)) if p.strip()]
-    low = s.lower()
-    if low in ("true",):
-        return True
-    if low in ("false",):
-        return False
-    if low in ("null", "~"):
-        return None
-    if re.fullmatch(r"-?\d+", s):
-        return int(s)
-    if re.fullmatch(r"-?\d+\.\d+", s):
-        return float(s)
-    return s
-
-
-def _split_top(text: str) -> list[str]:
-    """Split on commas that are not nested inside {}/[]/quotes."""
-    out, buf, depth, quote = [], [], 0, ""
-    for ch in text:
-        if quote:
-            buf.append(ch)
-            if ch == quote:
-                quote = ""
-            continue
-        if ch in "\"'":
-            quote = ch
-            buf.append(ch)
-        elif ch in "{[":
-            depth += 1
-            buf.append(ch)
-        elif ch in "}]":
-            depth -= 1
-            buf.append(ch)
-        elif ch == "," and depth == 0:
-            out.append("".join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        out.append("".join(buf))
-    return out
-
-
-def _strip_inline_comment(text: str) -> str:
-    quote = ""
-    for i, ch in enumerate(text):
-        if quote:
-            if ch == quote:
-                quote = ""
-            continue
-        if ch in "\"'":
-            quote = ch
-        elif ch == "#" and (i == 0 or text[i - 1].isspace()):
-            return text[:i].rstrip()
-    return text
-
-
-def _parse_inline_pairs(text: str) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for part in _split_top(text):
-        if ":" not in part:
-            continue
-        k, v = part.split(":", 1)
-        out[k.strip()] = _coerce(v)
-    return out
-
-
-def _fallback_parse(text: str) -> dict[str, Any]:
-    """Parse the block-YAML subset OKF frontmatter uses."""
-    lines = [
-        _strip_inline_comment(ln)
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
-    ]
-    root: dict[str, Any] = {}
-    # stack of (indent, container, parent_dict, parent_key)
-    stack: list[tuple[int, Any, dict[str, Any] | None, str | None]] = [(-1, root, None, None)]
-
-    for line in lines:
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        stripped = line.strip()
-
-        while len(stack) > 1 and indent <= stack[-1][0]:
-            # A list item indented at the same level as its owning key belongs
-            # to that key (common YAML style: `sources:\n- id: foo`).
-            if stripped.startswith("- ") and indent == stack[-1][0] and isinstance(stack[-1][1], (list, dict)) and stack[-1][2] is not None:
-                break
-            stack.pop()
-        top_indent, container, parent_dict, parent_key = stack[-1]
-
-        if stripped.startswith("- "):
-            item_text = stripped[2:].strip()
-            if isinstance(container, dict) and not container and parent_dict is not None and parent_key is not None:
-                new_list: list[Any] = []
-                parent_dict[parent_key] = new_list
-                stack[-1] = (top_indent, new_list, parent_dict, parent_key)
-                container = new_list
-            if not isinstance(container, list):
-                continue
-            if item_text.startswith("{") or ":" not in item_text:
-                container.append(_coerce(item_text))
-            else:
-                item: dict[str, Any] = {}
-                k, v = item_text.split(":", 1)
-                item[k.strip()] = _coerce(v)
-                container.append(item)
-                stack.append((indent + 1, item, None, None))
-            continue
-
-        if ":" not in stripped:
-            continue
-        key, rest = stripped.split(":", 1)
-        key, rest = key.strip(), rest.strip()
-        if not isinstance(container, dict):
-            continue
-        if rest:
-            container[key] = _coerce(rest)
-        else:
-            child: Any = {}
-            container[key] = child
-            stack.append((indent, child, container, key))
-    return root
-
-
-def _fallback_scalar(val: Any) -> str:
-    if val is None:
-        return "null"
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, (int, float)):
-        return str(val)
-    s = str(val)
-    if not s:
-        return '""'
-    needs_quote = (
-        bool(_TIMESTAMP_LIKE_RE.match(s))
-        or s.lower() in ("true", "false", "null", "yes", "no", "on", "off", "~")
-        or bool(re.fullmatch(r"-?\d+(?:\.\d+)?", s))
-        or any(ch in s for ch in (":", "#", "{", "}", "[", "]", ",", '"', "'", "\n"))
-        or s[0] in ("-", "?", "*", "&", "!", "|", ">", "%", "@", "`", " ")
-        or s[-1] == " "
-    )
-    if needs_quote:
-        escaped = s.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    return s
-
-
-def _fallback_dump(data: Any, indent: int = 0) -> str:
-    pad = " " * indent
-    if isinstance(data, dict):
-        lines: list[str] = []
-        for k, v in data.items():
-            if isinstance(v, dict):
-                if (
-                    len(v) <= 3
-                    and all(x is None or isinstance(x, (str, int, float, bool)) for x in v.values())
-                    and sum(len(str(kk)) + len(str(vv)) + 4 for kk, vv in v.items()) < 80
-                ):
-                    inner = ", ".join(f"{kk}: {_fallback_scalar(vv)}" for kk, vv in v.items())
-                    lines.append(f"{pad}{k}: {{{inner}}}")
-                else:
-                    lines.append(f"{pad}{k}:")
-                    lines.append(_fallback_dump(v, indent + 2))
-            elif isinstance(v, list):
-                if (
-                    v
-                    and all(isinstance(x, (str, int, float, bool)) for x in v)
-                    and sum(len(str(x)) + 2 for x in v) < 76
-                ):
-                    inner = ", ".join(_fallback_scalar(x) for x in v)
-                    lines.append(f"{pad}{k}: [{inner}]")
-                elif not v:
-                    lines.append(f"{pad}{k}: []")
-                else:
-                    lines.append(f"{pad}{k}:")
-                    lines.append(_fallback_dump(v, indent + 2))
-            else:
-                lines.append(f"{pad}{k}: {_fallback_scalar(v)}")
-        return "\n".join(lines)
-    if isinstance(data, list):
-        lines = []
-        for item in data:
-            if isinstance(item, dict):
-                if (
-                    len(item) <= 3
-                    and all(x is None or isinstance(x, (str, int, float, bool)) for x in item.values())
-                    and sum(len(str(kk)) + len(str(vv)) + 4 for kk, vv in item.items()) < 76
-                ):
-                    inner = ", ".join(f"{kk}: {_fallback_scalar(vv)}" for kk, vv in item.items())
-                    lines.append(f"{pad}- {{{inner}}}")
-                else:
-                    first = True
-                    for kk, vv in item.items():
-                        prefix = f"{pad}- " if first else f"{pad}  "
-                        first = False
-                        if isinstance(vv, (dict, list)):
-                            lines.append(f"{prefix}{kk}:")
-                            lines.append(_fallback_dump(vv, indent + 4))
-                        else:
-                            lines.append(f"{prefix}{kk}: {_fallback_scalar(vv)}")
-            else:
-                lines.append(f"{pad}- {_fallback_scalar(item)}")
-        return "\n".join(lines)
-    return f"{pad}{_fallback_scalar(data)}"
-
-
 if _yaml is not None:
-    class _StrDateLoader(_yaml.SafeLoader):
-        """SafeLoader that leaves timestamps as strings.
+    class _CoreLoader(_yaml.SafeLoader):
+        """SafeLoader restricted to the YAML 1.2 core schema.
 
-        YAML would otherwise turn `at: 2026-08-17T00:00:00Z` into a datetime,
-        and re-serializing that yields `2026-08-17 00:00:00+00:00` — a
-        different spelling of the same instant. Round-tripping a bundle would
-        then rewrite every `generated`/`verified`/`last_modified` value it
-        touched, churning git diffs for no semantic change.
+        PyYAML implements YAML 1.1, where `no` is false, `12:30` is 750 and
+        `010` is 8. §4 requires the 1.2 core schema, where they are a string, a
+        string and 10. Timestamps stay strings so that a round trip never
+        respells an instant.
         """
-
-    _StrDateLoader.yaml_implicit_resolvers = {
-        k: [(tag, regexp) for tag, regexp in v if tag != "tag:yaml.org,2002:timestamp"]
-        for k, v in _yaml.SafeLoader.yaml_implicit_resolvers.items()
-    }
-
-    class _DupKeyLoader(_StrDateLoader):
-        """Loader that records any duplicate YAML mapping keys (§4)."""
 
         def __init__(self, stream):
             super().__init__(stream)
             self.duplicate_keys: list[str] = []
 
-    def _construct_mapping_check_dups(loader: _DupKeyLoader, node, deep: bool = False):
+    _CoreLoader.yaml_implicit_resolvers = {}
+    _CoreLoader.add_implicit_resolver("tag:yaml.org,2002:null", yamlsrc.NULL_RE, ["~", "n", "N", ""])
+    _CoreLoader.add_implicit_resolver("tag:yaml.org,2002:bool", yamlsrc.BOOL_RE, list("tTfF"))
+    _CoreLoader.add_implicit_resolver("tag:yaml.org,2002:int", yamlsrc.INT_RE, list("-+0123456789"))
+    _CoreLoader.add_implicit_resolver("tag:yaml.org,2002:float", yamlsrc.FLOAT_RE, list("-+.0123456789"))
+    _CoreLoader.add_constructor(
+        "tag:yaml.org,2002:int", lambda ld, n: yamlsrc.to_int(ld.construct_scalar(n)))
+    _CoreLoader.add_constructor(
+        "tag:yaml.org,2002:float", lambda ld, n: yamlsrc.to_float(ld.construct_scalar(n)))
+
+    def _construct_mapping(loader: _CoreLoader, node, deep: bool = False):
         mapping = {}
         for key_node, value_node in node.value:
-            key = loader.construct_object(key_node, deep=deep)
+            key = loader.construct_object(key_node, deep=True)
             if key in mapping:
                 loader.duplicate_keys.append(str(key))
-            mapping[key] = loader.construct_object(value_node, deep=deep)
+            mapping[key] = loader.construct_object(value_node, deep=True)
         return mapping
 
-    _DupKeyLoader.add_constructor(
-        _yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
-        _construct_mapping_check_dups,
-    )
+    _CoreLoader.add_constructor(_yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 
-    class _OKFDumper(_yaml.SafeDumper):
-        """Emit the frontmatter style the spec's own examples use.
 
-        Small all-scalar mappings stay inline — `generated: {by: …, at: "…"}` —
-        while anything larger, such as a `sources` entry, goes block-style so
-        it stays readable and diffs one field at a time.
-        """
-
-    def _represent_str(dumper, data):
-        # OKF v0.3 §4/§5: quote RFC 3339 timestamps so every YAML parser reads
-        # identical strings and diffs stay clean.
-        if _TIMESTAMP_LIKE_RE.match(data):
-            return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
-        return dumper.represent_scalar("tag:yaml.org,2002:str", data)
-
-    def _represent_dict(dumper, data):
-        inline = (
-            len(data) <= 3
-            and all(v is None or isinstance(v, (str, int, float, bool))
-                    for v in data.values())
-            and sum(len(str(k)) + len(str(v)) + 4 for k, v in data.items()) < 80
-        )
-        return dumper.represent_mapping("tag:yaml.org,2002:map", data,
-                                        flow_style=inline)
-
-    def _represent_list(dumper, data):
-        # `tags: [a, b, c]` and `receipt: [job_id, executed_sql]` read better
-        # inline; a list of mappings never does.
-        inline = (
-            bool(data)
-            and all(isinstance(v, (str, int, float, bool)) for v in data)
-            and sum(len(str(v)) + 2 for v in data) < 76
-        )
-        return dumper.represent_sequence("tag:yaml.org,2002:seq", data,
-                                         flow_style=inline)
-
-    _OKFDumper.add_representer(str, _represent_str)
-    _OKFDumper.add_representer(dict, _represent_dict)
-    _OKFDumper.add_representer(list, _represent_list)
+def _load_yaml(text: str) -> tuple[Any, list[str]]:
+    """Parse frontmatter. Returns `(data, duplicate keys)`."""
+    text = text if text.endswith("\n") else text + "\n"
+    try:
+        if _yaml is None:
+            node, dups = yamlsrc.parse(text)
+            return node.py(), dups
+        loader = _CoreLoader(text)
+        try:
+            return loader.get_single_data(), list(loader.duplicate_keys)
+        finally:
+            loader.dispose()
+    except Exception as exc:
+        raise OKFError(str(exc)) from exc
 
 
 def parse_yaml(text: str) -> dict[str, Any]:
-    if _yaml is not None:
-        try:
-            data = _yaml.load(text, Loader=_StrDateLoader)
-        except Exception as exc:
-            raise OKFError(str(exc)) from exc
-        if data is None:
-            return {}
-        if not isinstance(data, dict):
-            raise OKFError("Frontmatter must be a YAML mapping")
-        return data
-    return _fallback_parse(text)
+    data, _ = _load_yaml(text)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise OKFError("Frontmatter must be a YAML mapping")
+    return data
 
 
 def find_duplicate_keys(text: str) -> list[str]:
     """Return any duplicate mapping keys in a YAML frontmatter block (§4)."""
-    if _yaml is not None:
-        loader = _DupKeyLoader(text)
-        try:
-            loader.get_single_data()
-            return list(loader.duplicate_keys)
-        except Exception:
-            return []
-        finally:
-            loader.dispose()
-    # Stdlib best-effort top-level duplicate check
-    seen: set[str] = set()
-    dups: list[str] = []
-    for line in text.splitlines():
-        if not line.strip() or line.startswith((" ", "\t", "#", "-")):
-            continue
-        if ":" in line:
-            k = line.split(":", 1)[0].strip()
-            if k in seen:
-                dups.append(k)
-            seen.add(k)
-    return dups
+    try:
+        return _load_yaml(text)[1]
+    except OKFError:
+        return []
 
 
 def dump_yaml(data: dict[str, Any]) -> str:
-    if _yaml is not None:
-        return _yaml.dump(data, Dumper=_OKFDumper, sort_keys=False,
-                          allow_unicode=True, default_flow_style=False,
-                          width=100).rstrip()
-    return _fallback_dump(data).rstrip()
+    """Serialize a new frontmatter block. Edit existing files with `Document.save`."""
+    return yamlsrc.dump(data)
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Replace a file in one step, so an interrupted run never leaves half of it."""
+    path = Path(path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        else:
+            mask = os.umask(0)
+            os.umask(mask)
+            os.chmod(tmp, 0o666 & ~mask)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -482,8 +232,8 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
     OKF v0.3 §4: frontmatter starts with a line that is exactly `---` and ends
     at the next line that is exactly `---`.
     """
-    lines = text.splitlines()
-    if not lines or lines[0] != DELIM:
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines[0] != DELIM:
         return None, text
     end = None
     for i in range(1, len(lines)):
@@ -497,6 +247,58 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
     if body.startswith("\n"):
         body = body[1:]
     return raw_fm, body
+
+
+def _split_raw(text: str) -> tuple[str, str, str] | None:
+    """`(opening line, frontmatter, closing line + body)` as exact slices of `text`."""
+    m = re.match(r"---\r?\n", text)
+    if not m:
+        return None
+    close = re.compile(r"^---(?=\r?\n|\Z)", re.M).search(text, m.end())
+    if not close:
+        raise OKFError("Unterminated YAML frontmatter block")
+    return text[:m.end()], text[m.end():close.start()], text[close.start():]
+
+
+def edit_text(text: str, fm: dict[str, Any], body: str | None = None) -> str:
+    """`text` with its frontmatter values set to `fm`, and optionally a new body.
+
+    Values that did not change keep their exact source, and so does the body
+    unless one is given (§4). Raises `OKFError` when that cannot be guaranteed.
+    """
+    parts = _split_raw(text)
+    if parts is None:
+        head, raw, tail = f"{DELIM}\n", "", f"{DELIM}\n\n{text}"
+    else:
+        head, raw, tail = parts
+    crlf = "\r\n" in head
+    src = raw.replace("\r\n", "\n")
+    if raw and not yamlsrc.same(parse_yaml(src), fm):
+        try:
+            understood = yamlsrc.same(yamlsrc.load(src), parse_yaml(src))
+        except yamlsrc.YamlError as exc:
+            raise OKFError(f"cannot edit safely: {exc}") from exc
+        if not understood:
+            raise OKFError("cannot edit safely: ambiguous YAML in the frontmatter")
+    try:
+        new_raw = yamlsrc.patch(src, fm)
+    except yamlsrc.YamlError as exc:
+        raise OKFError(f"cannot edit safely: {exc}") from exc
+    if new_raw and not new_raw.endswith("\n"):
+        new_raw += "\n"
+    if new_raw == src:
+        new_raw = raw
+    else:
+        if not yamlsrc.same(parse_yaml(new_raw), fm):
+            raise OKFError("cannot edit safely: the result would not read back the same")
+        if crlf:
+            new_raw = new_raw.replace("\n", "\r\n")
+    if body is not None:
+        body = body.replace("\r\n", "\n").lstrip("\n")
+        tail = f"{DELIM}\n\n{body}" + ("" if body.endswith("\n") else "\n")
+        if crlf:
+            tail = tail.replace("\n", "\r\n")
+    return head + new_raw + tail
 
 
 @dataclass
@@ -528,6 +330,22 @@ class Document:
         if not self.frontmatter:
             return body
         return f"{DELIM}\n{dump_yaml(self.frontmatter)}\n{DELIM}\n\n{body}"
+
+    def save(self, *, body_changed: bool = False) -> bool:
+        """Write changes back to `path`. Returns False when nothing changed.
+
+        Raises `OKFError`, and leaves the file alone, when the edit cannot be
+        made without disturbing values that did not change.
+        """
+        if self.path is None:
+            raise OKFError("document has no path")
+        with open(self.path, encoding="utf-8", newline="") as fh:
+            old = fh.read()
+        new = edit_text(old, self.frontmatter, self.body if body_changed else None)
+        if new == old:
+            return False
+        atomic_write(self.path, new)
+        return True
 
     def validate(self) -> list[str]:
         return [f"missing required frontmatter key: {k}"
@@ -596,6 +414,29 @@ def normalize_sources(fm: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(s, list):
         return [e for e in s if isinstance(e, dict)]
     return []
+
+
+REPO_SCHEME = "repo:"
+
+
+def code_path(resource: Any) -> str | None:
+    """The repo-relative path that a `sources[].resource` names, or None.
+
+    Code is written `repo:src/auth/session.py#L40-L88`. §6 resolves a value
+    without a scheme from the concept's own directory, so a bare
+    `src/auth/session.py` names a file inside the bundle to every other OKF
+    consumer. A URI scheme makes the value unambiguous and lets the bundle live
+    outside the repo. Bare paths from older bundles are still read.
+    """
+    raw = str(resource or "").strip()
+    if raw.startswith(REPO_SCHEME):
+        raw = raw[len(REPO_SCHEME):]
+        if raw.startswith("//"):
+            return None
+    elif re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", raw):
+        return None
+    path = unquote(raw.split("#", 1)[0].strip()).lstrip("/")
+    return path or None
 
 
 def normalize_parameters(fm: dict[str, Any]) -> list[dict[str, Any]]:

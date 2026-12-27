@@ -120,7 +120,7 @@ replace an existing install (the old one is kept as `okf.bak`).
 | `/okf upgrade` | Migrate an existing bundle to a newer OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `/okf context` | Retrieve task-focused concepts as budgeted JSON |
 | `/okf diagrams` | Audit Mermaid fences, suggest `mermaid-design` blueprints, and run static checks |
-| `/okf verify` | Re-check every anchor against the code. No authoring |
+| `/okf verify` | Re-check every source against the code. No authoring |
 | `/okf viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
 
 Depth flags for `create`: `--quick` for the deterministic passes only (no model
@@ -216,7 +216,7 @@ rewrites from items that require judgment:
 
 ```bash
 # Preview detected version, planned rewrites, and review items (no files touched)
-python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge --dry-run
+python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge --repo . --dry-run
 
 # Apply deterministic migrations, rebuild indexes/graph, log Migration, and validate
 python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge \
@@ -225,8 +225,8 @@ python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge \
 
 - **Applied automatically:** migrates v0.1 `timestamp` → `generated` and
   `# Citations` → `sources`; prefixes bare in-bundle path fields with `/` while
-  leaving repo-relative `sources[].resource` code paths untouched; normalizes
-  space-separated UTC timestamps; converts indented `# Computation` blocks to
+  labelling repo files in `sources[].resource` as `repo:<path>` (pass `--repo`
+  if the code is elsewhere); normalizes space-separated UTC timestamps; converts indented `# Computation` blocks to
   fenced blocks; updates `okf_version` while preserving root `index.md`
   metadata; updates `.okf/state.json` and logs the migration in `log.md`.
 - **Flagged as review items (never fabricated):** concepts whose trust tier
@@ -274,11 +274,13 @@ route table, a file owner or a churn count.
 ```
 okf init       scaffold a bundle in a working directory
 okf scan       census, structure, git history, docs, proposed clusters
+okf add        create a concept that is valid OKF v0.3, or refuse
+okf set        change a concept, touching only the values that changed
 okf skeleton   compress source for an authoring agent: signatures, not bodies
 okf context    retrieve task-relevant concepts as budgeted JSON
 okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
-okf verify     cross-check every source anchor against the code
+okf verify     check every source against the code (--stamp, --accept <id>)
 okf validate   OKF v0.3 conformance
 okf diagrams   audit Mermaid fences, suggest blueprints, and run mermaid-design checks
 okf upgrade    migrate an existing bundle to a newer OKF spec version (--dry-run supported)
@@ -293,10 +295,12 @@ symlinked into your own `PATH` if you want to drive it by hand.
 ### Two ideas worth stealing even if you never install this
 
 **Anchors, not prose.** A claim ends with a footnote pointing at
-`src/auth/session.py#L40-L88` plus an `anchor:` string. Line numbers rot; the
-anchor text lets `verify` relocate a span that merely moved, and flag one that
-genuinely disappeared. Passing `verify` checks source anchor continuity. It does not establish that
-the prose correctly interprets the code; semantic review remains necessary.
+`repo:src/auth/session.py#L40-L88` plus an `anchor:` string and a hash of those
+lines. Line numbers rot; `verify` follows a span that merely moved and reports
+one whose content changed. A concept is stamped `machine-confirmed` only when
+every source was opened and matched and the body cites them. That does not
+establish that the prose interprets the code correctly; a person or agent still
+has to read it, and records having done so with `verify --accept`.
 
 **Anti-knowledge.** Each concept can carry a `not:` block — what a reader would
 reasonably but *wrongly* assume, why it is wrong, and what is actually true:

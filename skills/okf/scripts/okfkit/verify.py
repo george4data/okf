@@ -1,19 +1,23 @@
-"""Cross-check a bundle's claims against the codebase and validate OKF v0.3 conformance.
+"""Cross-check a bundle's claims against its sources and validate OKF v0.3 conformance.
 
 Every factual claim in a concept footnotes a `sources[]` entry, and a source
 that points into the repo carries an anchor:
 
     sources:
       - id: session-impl
-        resource: src/auth/session.py#L40-L88
+        resource: repo:src/auth/session.py#L40-L88
         title: Session creation
-        anchor: "def create_session"      # relocatable handle
-        anchor_sha: "9f2a1c4e7b03"        # hash of the anchored span
+        anchor: "def create_session"      # text inside the span
+        anchor_sha: "9f2a1c4e7b03"        # hash of the span
 
 Line numbers rot on the next commit, so they are never the authority. The hash
-decides whether the span still says what it said, and `anchor` relocates it
-when the code merely moved. A clean run stamps `process:okf-verify/0.1`, which
-is the machine-confirmed trust tier of §5.3 — never the human-reviewed one.
+is: a span that merely moved is found again by its content, and a span whose
+content changed is reported as drifted, even when its `anchor` text survives.
+
+A stamp (`process:okf-verify`, the machine-confirmed tier of §5.3) means every
+source was opened and matched, and the body cites them. A web page, an email or
+a whole file cannot be matched, so a concept that relies on one is not stamped.
+A stamp never says that the prose is right. That takes a reader.
 """
 
 from __future__ import annotations
@@ -21,17 +25,20 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import unquote
 
+from . import citations
 from .document import (
     Document,
     OKF_VERSION,
+    OKFError,
     PATH_FIELDS,
     PATH_SUBFIELDS,
     RESERVED,
     allows_v02_root_fallback,
     bundle_okf_version,
+    current_verified,
     find_duplicate_keys,
     is_known_status,
     is_valid_timestamp,
@@ -47,14 +54,19 @@ from .document import (
     utc_now,
 )
 from .diagrams import extract_mermaid_blocks
-from .graph import resolve_target
+from .sources import locate
 
-VERIFIER = "process:okf-verify/0.1"
+VERIFIER = "process:okf-verify/0.3"
+_OWN_VERIFIER = "process:okf-verify/"
 RANGE_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
 LOG_DATE_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
 COMPUTATION_HEADING_RE = re.compile(r"^(#{1,6})\s+Computation\s*$", re.M)
 ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+", re.M)
 FENCE_BLOCK_RE = re.compile(r"^(```|~~~)[^\n]*\n.*?\n\1[ \t]*$", re.M | re.S)
+
+# Without an anchor, a moved span is looked for in the whole file. This caps
+# the work (window lines x file lines) on very large files.
+_MAX_SCAN = 2_000_000
 
 
 def span_hash(lines: list[str]) -> str:
@@ -69,27 +81,33 @@ def _read_lines(path: Path) -> list[str] | None:
         return None
 
 
-def _is_scope_descriptor(path_part: str) -> bool:
-    """Whether a `sources[].resource` names a scope rather than a followable path.
-
-    Prose contains spaces; a home-relative or absolute path points outside the
-    repo the bundle describes. Either way there is nothing here to check, which
-    is different from a path that should resolve and does not.
-    """
-    if not path_part:
-        return True
-    if any(ch.isspace() for ch in path_part):
-        return True
-    return path_part.startswith(("~", "/"))
-
-
-def _find_anchor(lines: list[str], anchor: str) -> int | None:
-    """First line index containing the anchor text (whitespace-insensitive)."""
+def _anchor_lines(lines: list[str], anchor: str) -> list[int]:
+    """Indexes of the lines that contain the anchor text (whitespace-insensitive)."""
     needle = " ".join(anchor.split())
-    for i, ln in enumerate(lines):
-        if needle in " ".join(ln.split()):
-            return i
-    return None
+    if not needle:
+        return []
+    return [i for i, ln in enumerate(lines) if needle in " ".join(ln.split())]
+
+
+def _find_moved(lines: list[str], sha: str, start: int, length: int, anchor: str) -> int | None:
+    """Index where a span with this exact content now starts, or None."""
+    last = len(lines) - length
+    if last < 0:
+        return None
+    if anchor:
+        tries = {s for i in _anchor_lines(lines, anchor)
+                 for s in range(max(0, i - length + 1), min(i, last) + 1)}
+    elif length * len(lines) <= _MAX_SCAN:
+        tries = set(range(last + 1))
+    else:
+        return None
+    hits = [s for s in sorted(tries, key=lambda s: (abs(s - start), s))
+            if span_hash(lines[s:s + length]) == sha]
+    # Text such as a lone `}` occurs everywhere. Without an anchor, only an
+    # unambiguous match counts.
+    if not hits or (not anchor and len(hits) > 1):
+        return None
+    return hits[0]
 
 
 def check_source(
@@ -101,130 +119,171 @@ def check_source(
     doc_id: str = "",
     root_fallback: bool = False,
 ) -> dict[str, Any]:
+    """Compare one source with what it points at.
+
+    `checked` is True only when the cited content was opened and matched.
+    """
     raw = str(entry.get("resource") or "")
-    out: dict[str, Any] = {"id": entry.get("id", ""), "resource": raw}
+    out: dict[str, Any] = {"id": entry.get("id", ""), "resource": raw, "checked": False}
+    loc = locate(raw, doc_id=doc_id, bundle=bundle, repo=repo,
+                 ids=concept_ids, root_fallback=root_fallback)
 
-    if not raw:
-        return {**out, "verdict": "malformed", "detail": "no resource"}
-    if "://" in raw:
-        return {**out, "verdict": "external", "detail": "not checked"}
+    if loc.kind == "empty":
+        return {**out, "verdict": "malformed", "detail": loc.detail}
+    if loc.kind in ("external", "descriptor"):
+        return {**out, "verdict": loc.kind, "detail": loc.detail}
+    if loc.kind == "concept" or loc.path is None:
+        return {**out, "verdict": "exists", "detail": loc.detail}
+    if not loc.path.exists():
+        return {**out, "verdict": "missing", "detail": f"{loc.rel} not found"}
+    if loc.path.is_dir():
+        return {**out, "verdict": "exists", "detail": "directory; cite a file and lines to make it checkable"}
+    if not loc.frag:
+        return {**out, "verdict": "exists", "detail": "whole file; cite lines (#Lx-Ly) to make it checkable"}
 
-    path_part, _, frag = raw.partition("#")
-    path_part = unquote(path_part.strip())
-
-    # A source pointing at another concept in the bundle (§6 / §6.2).
-    if resolve_target(raw, doc_id, concept_ids, root_fallback=root_fallback):
-        return {**out, "verdict": "ok", "detail": "bundle concept"}
-
-    # Check if it points to an asset file inside the bundle (e.g. /references/...).
-    if path_part.startswith("/"):
-        bundle_asset = bundle / path_part.lstrip("/")
-        if is_within_root(bundle_asset, bundle) and bundle_asset.exists():
-            return {**out, "verdict": "ok", "detail": "bundle asset"}
-
-    # OKF §5.1: a `resource` may name a population or scope descriptor the
-    # consumer cannot follow ("all queries in project X", "~/Dev/old_linux/dags/").
-    if _is_scope_descriptor(path_part):
-        return {**out, "verdict": "descriptor", "detail": "scope descriptor, not checkable"}
-
-    target = repo / path_part.lstrip("/")
-    if not is_within_root(target, repo):
-        return {**out, "verdict": "descriptor", "detail": "path outside repo root, not checked"}
-    if not target.exists():
-        return {**out, "verdict": "missing", "detail": f"{path_part} not found"}
-    if target.is_dir():
-        return {**out, "verdict": "ok", "detail": "directory"}
-
-    lines = _read_lines(target)
+    lines = _read_lines(loc.path)
     if lines is None:
         return {**out, "verdict": "missing", "detail": "unreadable"}
 
     anchor = str(entry.get("anchor") or "")
     recorded = str(entry.get("anchor_sha") or "")
-    m = RANGE_RE.match(frag) if frag else None
+    prefix = raw.split("#", 1)[0]
+    m = RANGE_RE.match(loc.frag)
 
-    if not frag:
-        return {**out, "verdict": "ok", "detail": "file exists"}
+    if not m:
+        hits = _anchor_lines(lines, loc.frag)
+        if not hits:
+            return {**out, "verdict": "drifted", "detail": f"symbol `{loc.frag}` not found"}
+        return {**out, "verdict": "ok", "checked": True,
+                "detail": f"symbol `{loc.frag}` at L{hits[0] + 1}"}
 
-    if m:
-        start = int(m.group(1))
-        end = int(m.group(2) or m.group(1))
-        if start < 1 or end > len(lines):
-            span = []
-        else:
-            span = lines[start - 1:end]
-        actual = span_hash(span) if span else ""
+    start, end = int(m.group(1)), int(m.group(2) or m.group(1))
+    here = f"L{start}-L{end}"
+    length = end - start + 1
+    span = lines[start - 1:end] if 1 <= start <= end <= len(lines) else []
+    actual = span_hash(span) if span else ""
+    found = _anchor_lines(lines, anchor)
 
-        if recorded and actual == recorded and span:
-            return {**out, "verdict": "ok", "detail": f"L{start}-L{end} intact"}
-        if not recorded:
-            verdict = "unanchored" if span else "drifted"
-            detail = ("no anchor_sha recorded; span exists" if span
-                      else f"L{start}-L{end} outside file ({len(lines)} lines)")
-            return {**out, "verdict": verdict, "detail": detail,
-                    "computed_sha": actual}
-        if anchor:
-            idx = _find_anchor(lines, anchor)
-            if idx is not None:
-                new_start = idx + 1
-                new_end = min(len(lines), new_start + (end - start))
-                new_span = lines[new_start - 1:new_end]
-                return {**out, "verdict": "relocated",
-                        "detail": f"L{start}-L{end} → L{new_start}-L{new_end}",
-                        "new_resource": f"{path_part}#L{new_start}-L{new_end}",
-                        "computed_sha": span_hash(new_span)}
-        return {**out, "verdict": "drifted",
-                "detail": f"content at L{start}-L{end} changed",
-                "computed_sha": actual}
+    if recorded:
+        if span and actual == recorded:
+            return {**out, "verdict": "ok", "checked": True, "detail": f"{here} intact"}
+        moved = _find_moved(lines, recorded, start - 1, length, anchor) if length > 0 else None
+        if moved is not None:
+            to = f"L{moved + 1}-L{moved + length}"
+            return {**out, "verdict": "relocated", "checked": True, "detail": f"{here} → {to}",
+                    "new_resource": f"{prefix}#{to}", "computed_sha": recorded}
+        detail = f"content of {here} changed; re-read it"
+        if found:
+            detail += f" (anchor is now at L{found[0] + 1})"
+        elif anchor:
+            detail += " (anchor text is gone)"
+        return {**out, "verdict": "drifted", "detail": detail}
 
-    # fragment is a symbol name
-    idx = _find_anchor(lines, frag)
-    if idx is None:
-        return {**out, "verdict": "drifted", "detail": f"symbol `{frag}` not found"}
-    return {**out, "verdict": "ok", "detail": f"symbol `{frag}` at L{idx + 1}"}
+    if not span:
+        return {**out, "verdict": "drifted", "detail": f"{here} outside file ({len(lines)} lines)"}
+    if anchor and not any(start - 1 <= i < end for i in found):
+        where = f"it is at L{found[0] + 1}" if found else "it is not in the file"
+        return {**out, "verdict": "misanchored", "detail": f"anchor text is not inside {here}; {where}"}
+    return {**out, "verdict": "baseline", "checked": True, "computed_sha": actual,
+            "detail": f"{here} exists; no hash recorded yet"}
 
 
-BAD = {"missing", "drifted", "malformed"}
+BAD = {"missing", "drifted", "malformed", "misanchored"}
 
 
-def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False) -> dict[str, Any]:
+def _concept_state(sources: list[dict[str, Any]], checks: list[dict[str, Any]],
+                   cites: dict[str, Any]) -> str:
+    if not sources:
+        return "no-sources"
+    if any(c["verdict"] in BAD for c in checks):
+        return "failed"
+    if not all(c["checked"] for c in checks):
+        return "partial"
+    if not set(cites["cited"]) - set(cites["unknown"]) or cites["unknown"]:
+        return "uncited"
+    return "ok"
+
+
+def _accept(entry: dict[str, Any], repo: Path, bundle: Path, ids: set[str],
+            doc_id: str, root_fallback: bool) -> None:
+    """Forget the old hash of a drifted span, following its anchor if it moved."""
+    raw = str(entry.get("resource") or "")
+    prefix, _, frag = raw.partition("#")
+    m = RANGE_RE.match(frag)
+    loc = locate(raw, doc_id=doc_id, bundle=bundle, repo=repo, ids=ids, root_fallback=root_fallback)
+    lines = _read_lines(loc.path) if loc.path is not None and loc.path.is_file() else None
+    if not m or lines is None:
+        return
+    start, end = int(m.group(1)), int(m.group(2) or m.group(1))
+    found = _anchor_lines(lines, str(entry.get("anchor") or ""))
+    if found and not any(start - 1 <= i < end for i in found):
+        new = found[0] + 1
+        entry["resource"] = f"{prefix}#L{new}-L{min(len(lines), new + end - start)}"
+    entry.pop("anchor_sha", None)
+
+
+def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
+           accept: Iterable[str] = ()) -> dict[str, Any]:
+    """Check every source. Writes only with `stamp`, or to the `accept`ed concepts.
+
+    `accept` names concepts whose changed sources somebody has re-read; their
+    hashes are recorded again.
+    """
     bundle_root, repo_root = Path(bundle_root), Path(repo_root)
     concepts = dict(iter_concepts(bundle_root))
     ids = set(concepts)
-    use_v02_fallback = allows_v02_root_fallback(bundle_okf_version(bundle_root))
+    accepted = {a[:-3] if a.endswith(".md") else a for a in accept}
+    if accepted - ids:
+        raise OKFError(f"no such concept: {', '.join(sorted(accepted - ids))}")
+    fallback = allows_v02_root_fallback(bundle_okf_version(bundle_root))
 
     results: list[dict[str, Any]] = []
     stamped: list[str] = []
-    rewritten: list[str] = []
+    relocated: list[str] = []
+    withdrawn: list[str] = []
+    unwritable: list[dict[str, str]] = []
+
+    def run(cid: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [check_source(repo_root, bundle_root, e, ids, doc_id=cid, root_fallback=fallback)
+                for e in entries]
 
     for cid, doc in concepts.items():
-        sources = normalize_sources(doc.frontmatter)
-        checks = [
-            check_source(
-                repo_root, bundle_root, s, ids,
-                doc_id=cid, root_fallback=use_v02_fallback,
-            )
-            for s in sources
-        ]
-        verdicts = [c["verdict"] for c in checks]
-        if not sources:
-            state = "no-sources"
-        elif any(v in BAD for v in verdicts):
-            state = "failed"
-        elif "relocated" in verdicts:
-            state = "relocated"
-        elif "unanchored" in verdicts:
-            state = "unanchored"
+        entries = normalize_sources(doc.frontmatter)     # the live entries, not copies
+        checks = run(cid, entries)
+        if cid in accepted:
+            for e, c in zip(entries, checks):
+                if c["verdict"] == "drifted":
+                    _accept(e, repo_root, bundle_root, ids, cid, fallback)
+            checks = run(cid, entries)
+        state = _concept_state(entries, checks, citations.audit(doc.frontmatter, doc.body))
+        result = {"concept": cid, "state": state, "sources": checks}
+        results.append(result)
+        if not (stamp or cid in accepted):
+            continue
+
+        moved = False
+        for e, c in zip(entries, checks):
+            if c["verdict"] == "relocated":
+                e["resource"] = c["new_resource"]
+                moved = True
+            elif c["verdict"] == "baseline":
+                e["anchor_sha"] = c["computed_sha"]
+        took_back = False
+        if state == "ok":
+            _stamp(doc.frontmatter)
         else:
-            state = "ok"
-
-        results.append({"concept": cid, "state": state, "sources": checks})
-
-        if stamp and state in ("ok", "relocated", "unanchored") and sources:
-            if _stamp(doc, checks):
-                stamped.append(cid)
-                if state == "relocated":
-                    rewritten.append(cid)
+            took_back = _withdraw(doc.frontmatter)
+        try:
+            doc.save()
+        except OKFError as exc:
+            unwritable.append({"concept": cid, "reason": str(exc)})
+            continue
+        if state == "ok":
+            stamped.append(cid)
+        if moved:
+            relocated.append(cid)
+        if took_back:
+            withdrawn.append(cid)
 
     counts: dict[str, int] = {}
     for r in results:
@@ -237,43 +296,48 @@ def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False) -> dict[s
         "concepts": len(concepts),
         "by_state": counts,
         "stamped": stamped,
-        "relocated": rewritten,
+        "relocated": relocated,
+        "withdrawn": withdrawn,
+        "unwritable": unwritable,
         "results": results,
     }
 
 
-def _stamp(doc: Document, checks: list[dict[str, Any]]) -> bool:
-    """Record a machine verification, rewriting anchors that merely moved."""
-    if doc.path is None:
-        return False
-    fm = doc.frontmatter
-    sources = fm.get("sources")
-    if isinstance(sources, dict):
-        sources = [sources]
-    if not isinstance(sources, list):
-        return False
+def _own_current(fm: dict[str, Any]) -> list[dict[str, Any]]:
+    return [e for e in current_verified(fm) if str(e.get("by") or "").startswith(_OWN_VERIFIER)]
 
-    by_res = {c.get("resource"): c for c in checks}
-    for entry in sources:
-        if not isinstance(entry, dict):
-            continue
-        c = by_res.get(entry.get("resource"))
-        if not c:
-            continue
-        if c["verdict"] == "relocated" and c.get("new_resource"):
-            entry["resource"] = c["new_resource"]
-            entry["anchor_sha"] = c["computed_sha"]
-        elif c["verdict"] == "unanchored" and c.get("computed_sha"):
-            entry["anchor_sha"] = c["computed_sha"]
 
-    events = [e for e in normalize_verified(fm) if e.get("by") != VERIFIER]
-    events.append({"by": VERIFIER, "at": utc_now()})
-    fm["verified"] = events
+def _stamp(fm: dict[str, Any]) -> None:
+    """Record a machine check.
 
-    try:
-        doc.path.write_text(doc.serialize(), encoding="utf-8")
-    except Exception:
+    Events from before the last content change are history and stay (§5.3). A
+    second check of the same content refreshes our own event, so that a nightly
+    run does not grow the list without limit.
+    """
+    event = {"by": VERIFIER, "at": utc_now()}
+    mine = _own_current(fm)
+    if mine:
+        mine[-1].update(event)
+    elif isinstance(fm.get("verified"), list):
+        fm["verified"].append(event)
+    else:
+        fm["verified"] = normalize_verified(fm) + [event]
+
+
+def _withdraw(fm: dict[str, Any]) -> bool:
+    """Take back our own current stamp when the check no longer passes.
+
+    Leaving it would keep the concept machine-confirmed (§5.3) on the strength
+    of a check that now fails. Events by any other actor are never touched.
+    """
+    mine = _own_current(fm)
+    if not mine:
         return False
+    rest = [e for e in normalize_verified(fm) if not any(e is m for m in mine)]
+    if rest:
+        fm["verified"] = rest
+    else:
+        fm.pop("verified", None)
     return True
 
 
@@ -313,6 +377,7 @@ def validate(bundle_root: Path) -> dict[str, Any]:
     bundle_root = Path(bundle_root)
     declared_version = bundle_okf_version(bundle_root)
     use_v02_fallback = allows_v02_root_fallback(declared_version)
+    ids = {cid for cid, _ in iter_concepts(bundle_root)}
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     concept_count = 0
@@ -413,6 +478,23 @@ def validate(bundle_root: Path) -> dict[str, Any]:
                 warnings.append({"file": rel, "warning": f"§5.1: sources[{idx}] missing required `resource`"})
             if src.get("last_modified") not in (None, "") and not is_valid_timestamp(src.get("last_modified")):
                 warnings.append({"file": rel, "warning": f"§5: invalid RFC 3339 sources[{idx}].last_modified `{src.get('last_modified')}`"})
+
+        for w in citations.warnings(fm, doc.body):
+            warnings.append({"file": rel, "warning": w})
+
+        if not use_v02_fallback:
+            # Locating against a repo root that does not exist finds only what
+            # any other OKF consumer would find.
+            cid = rel[:-3]
+            nowhere = bundle_root / ".okf" / "no-repo"
+            bare = [str(src.get("resource")) for src in normalize_sources(fm)
+                    if locate(str(src.get("resource") or ""), doc_id=cid, bundle=bundle_root,
+                              repo=nowhere, ids=ids).legacy]
+            if bare:
+                warnings.append({"file": rel, "warning":
+                                 f"§6: `{bare[0]}`{f' and {len(bare) - 1} more' if len(bare) > 1 else ''} "
+                                 "resolves from this concept's directory and is not there; "
+                                 "write repo paths as `repo:<path>` (`okf upgrade` does this)"})
 
         # §6.2: warn when v0.3+ bundle has a bare path field that resolves only from bundle root.
         if not use_v02_fallback:
