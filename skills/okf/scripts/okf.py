@@ -12,6 +12,9 @@ regex, a parser or git can answer is answered here instead.
   okf skeleton  compress source files for an authoring agent to read
   okf add       create a concept that is valid OKF v0.3, or refuse
   okf set       change a concept, touching only the values that changed
+  okf capture   record facts from messages without making duplicates
+  okf due       what is late, due soon, waiting, or due for a second look
+  okf since     what was added, changed or closed since a date
   okf context   retrieve complete concepts as budgeted JSON
   okf index     regenerate index.md at every level (§8)
   okf graph     build graph.json + viz.html
@@ -20,7 +23,7 @@ regex, a parser or git can answer is answered here instead.
   okf diagrams  audit Mermaid fences and run mermaid-design static checks
   okf upgrade   migrate an existing bundle to a newer OKF spec version
   okf state     record a scan / list concepts dirtied since it
-  okf log       prepend an entry to log.md (§9)
+  okf log       add an entry to log.md, for the bundle or one project (§9)
   okf finish    index + graph + state + validate, the standard end-of-run step
 """
 
@@ -31,6 +34,7 @@ import json
 import os
 import sys
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,6 +43,9 @@ from okfkit import context as context_mod
 from okfkit import diagrams as diagrams_mod    # noqa: E402
 from okfkit import graph as graph_mod          # noqa: E402
 from okfkit import index as index_mod          # noqa: E402
+from okfkit import capture as capture_mod      # noqa: E402
+from okfkit import due as due_mod              # noqa: E402
+from okfkit import history as history_mod      # noqa: E402
 from okfkit import profiles as profiles_mod    # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
 from okfkit import skeleton as skel_mod        # noqa: E402
@@ -342,6 +349,10 @@ def _refused(exc: write_mod.Refused, as_json: bool) -> int:
     return 2
 
 
+def _sensitive(a: argparse.Namespace) -> str:
+    return "allow" if a.allow_sensitive else "warn"
+
+
 def cmd_add(a: argparse.Namespace) -> int:
     try:
         fields: dict = {}
@@ -369,7 +380,7 @@ def cmd_add(a: argparse.Namespace) -> int:
             body = _read_arg(a.body_file)
         result = write_mod.add(Path(a.bundle), fields, body or "", cid=cid,
                                by=a.by or write_mod.default_actor(), repo=_repo(a, quiet=True),
-                               dry_run=a.dry_run)
+                               dry_run=a.dry_run, sensitive=_sensitive(a))
     except write_mod.Refused as exc:
         return _refused(exc, a.json)
     return _report_write(result, a.json)
@@ -383,7 +394,7 @@ def cmd_set(a: argparse.Namespace) -> int:
             Path(a.bundle), a.id, changes=changes,
             body=_read_arg(a.body_file) if a.body_file else None,
             by=a.by or write_mod.default_actor(), minor=a.minor, repo=_repo(a, quiet=True),
-            dry_run=a.dry_run)
+            dry_run=a.dry_run, sensitive=_sensitive(a))
     except write_mod.Refused as exc:
         return _refused(exc, a.json)
     return _report_write(result, a.json)
@@ -594,32 +605,113 @@ def cmd_state(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_log(a: argparse.Namespace) -> int:
-    log = Path(a.bundle) / "log.md"
-    today = utc_now()[:10]
-    entry = f"- **{a.kind}**: {a.message}"
-
-    if not log.exists():
-        log.write_text(f"# Bundle history\n\n## {today}\n\n{entry}\n", encoding="utf-8")
-        print(f"created {log}")
+def cmd_capture(a: argparse.Namespace) -> int:
+    bundle = Path(a.bundle)
+    if a.check:
+        raw = _read_arg(a.check)
+        try:
+            ids = json.loads(raw) if raw.lstrip().startswith("[") else raw.splitlines()
+        except json.JSONDecodeError as exc:
+            raise OKFError(f"--check is not a valid JSON list: {exc}") from exc
+        rows = capture_mod.check(bundle, [str(i) for i in ids])
+        if a.json:
+            _out(rows, True)
+            return 0
+        for r in rows:
+            print(f"{'new ' if r['new'] else 'done'}  {r['message']}"
+                  + (f"  → {', '.join(r['concepts'])}" if r["concepts"] else ""))
         return 0
+    try:
+        try:
+            data = json.loads(_read_arg(a.data))
+        except json.JSONDecodeError as exc:
+            raise write_mod.Refused([f"--data is not valid JSON: {exc}"]) from exc
+        result = capture_mod.capture(bundle, data, by=a.by or write_mod.default_actor(),
+                                     repo=_repo(a, quiet=True), dry_run=a.dry_run,
+                                     allow_sensitive=a.allow_sensitive)
+    except write_mod.Refused as exc:
+        return _refused(exc, a.json)
+    if a.json:
+        _out(result, True)
+        return 1 if result["needs_decision"] else 0
+    if a.dry_run:
+        print("dry run; nothing was written")
+    for r in result["items"]:
+        print(f"{r['outcome']:<8} {r['id'] or r['title'] or 'item ' + str(r['item'])}"
+              + (f"  ({r['detail']})" if r.get("detail") else "")
+              + (f"  replaces {r['replaces']}" if r.get("replaces") else "")
+              + (f"  changed: {', '.join(r['changed'])}" if r.get("changed") else ""))
+        for c in r.get("candidates", []):
+            print(f"           {c['id']}  \"{c['title']}\"  {c['why']}"
+                  + (f", {c['state']}" if c["state"] else ""))
+        for p in r.get("problems", []):
+            print(f"           {p}")
+        for w in r.get("warnings", []):
+            print(f"  warn     {w}")
+    if any(r["outcome"] == "unsure" for r in result["items"]):
+        print("\nunsure: send the item again with \"id\" set to the one it is about, or \"new\": true")
+    if result["messages_done"]:
+        print(f"{result['messages_done']} message(s) remembered as read")
+    return 1 if result["needs_decision"] else 0
 
-    lines = log.read_text(encoding="utf-8").splitlines()
-    heading = f"## {today}"
-    if heading in lines:
-        i = lines.index(heading)
-        j = i + 1
-        while j < len(lines) and not lines[j].startswith("## "):
-            j += 1
-        while j > i + 1 and not lines[j - 1].strip():
-            j -= 1
-        lines.insert(j, entry)
-    else:
-        # newest first: insert above the first existing date heading
-        i = next((k for k, ln in enumerate(lines) if ln.startswith("## ")), len(lines))
-        lines[i:i] = [heading, "", entry, ""]
-    log.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-    print(f"logged to {log}: {entry}")
+
+def _near(a: argparse.Namespace) -> set[str] | None:
+    return history_mod.around(Path(a.bundle), a.about) if a.about else None
+
+
+def cmd_due(a: argparse.Namespace) -> int:
+    try:
+        today = date.fromisoformat(a.today) if a.today else None
+    except ValueError as exc:
+        raise OKFError(f"--today {a.today}: must be YYYY-MM-DD") from exc
+    if not Path(a.bundle).is_dir():
+        raise OKFError(f"no bundle at {a.bundle}")
+    got = due_mod.collect(Path(a.bundle), today=today, days=a.days, owner=a.owner or "", only=_near(a))
+    if a.json:
+        _out(got, True)
+        return 0
+    titles = {"overdue": "Overdue", "soon": f"Due within {a.days} days", "waiting": "Waiting or blocked",
+              "recheck": "Time to check again", "unreadable": "Dates that cannot be read"}
+    if a.all:
+        titles.update({"later": "Later", "undated": "No due date"})
+    print(f"as of {got['today']}")
+    for group, title in titles.items():
+        if got[group]:
+            print(f"\n{title} ({len(got[group])})")
+            for r in got[group]:
+                more = [f"recheck: {r['recheck']}"] if group in ("recheck", "unreadable") and r["recheck"] else []
+                print(f"  {r['title']}  [{', '.join(r['labels'] + more)}]\n    {r['id']}")
+    if not any(got[g] for g in titles):
+        print("\nnothing needs attention")
+    if not a.all and (got["later"] or got["undated"]):
+        print(f"\nalso open: {len(got['later'])} due later, {len(got['undated'])} with no due date (--all)")
+    return 0
+
+
+def cmd_since(a: argparse.Namespace) -> int:
+    got = history_mod.since(Path(a.bundle), a.when, only=_near(a))
+    if a.json:
+        _out(got, True)
+        return 0
+    print(f"since {got['since']}  (from {got['basis']})")
+    for key in ("added", "changed", "removed"):
+        if got[key]:
+            print(f"\n{key.capitalize()} ({len(got[key])})")
+            for r in got[key]:
+                print(f"  {r['title']}" + (f"  [{'; '.join(r['what'])}]" if r.get("what") else "")
+                      + f"\n    {r['id']}")
+    if got["log"]:
+        print(f"\nLog ({len(got['log'])})")
+        for e in got["log"]:
+            print(f"  {e['date']}  {e['scope'] + ': ' if e['scope'] else ''}{e['entry']}")
+    if not any(got[k] for k in ("added", "changed", "removed", "log")):
+        print("\nno changes")
+    return 0
+
+
+def cmd_log(a: argparse.Namespace) -> int:
+    path, entry = history_mod.log(Path(a.bundle), a.kind, a.message, a.scope or "")
+    print(f"logged to {path}: {entry}")
     return 0
 
 
@@ -747,7 +839,15 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--body-file", help="read the body from a file, or - for stdin")
         sp.add_argument("--by", help="who wrote this: human:<name>, or producer/version "
                                      f"(default: $OKF_ACTOR, or {TOOL_ACTOR})")
+        sensitive(sp)
+
+    def sensitive(sp):
         sp.add_argument("--dry-run", action="store_true", help="check, but do not write")
+        sp.add_argument("--allow-sensitive", action="store_true",
+                        help="write even what looks like a password or key; git keeps it for ever")
+
+    def about(sp):
+        sp.add_argument("--about", metavar="ID", help="only this concept and those linked with it")
 
     sp = sub.add_parser("add", help="create a valid concept, or refuse")
     writing(sp)
@@ -767,6 +867,31 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--minor", action="store_true",
                     help="format, whitespace or link repair: keep generated.at (§5.2)")
     sp.set_defaults(func=cmd_set)
+
+    sp = sub.add_parser("capture", help="record facts from messages without making duplicates")
+    common(sp)
+    what = sp.add_mutually_exclusive_group(required=True)
+    what.add_argument("--data", help='JSON {"messages": [ids read], "items": [concepts]}; - for stdin')
+    what.add_argument("--check", metavar="FILE",
+                      help="message ids, one per line, or - for stdin: which are not recorded yet?")
+    sp.add_argument("--by", help="who wrote this (default: $OKF_ACTOR, or the tool)")
+    sensitive(sp)
+    sp.set_defaults(func=cmd_capture)
+
+    sp = sub.add_parser("due", help="what is late, due soon, waiting, or due for a second look")
+    common(sp, repo=False)
+    sp.add_argument("--days", type=int, default=7, help="how far ahead `due soon` looks (default 7)")
+    sp.add_argument("--owner", help="only what this person owns")
+    about(sp)
+    sp.add_argument("--all", action="store_true", help="also list what is due later or has no date")
+    sp.add_argument("--today", help="pretend it is this date: YYYY-MM-DD")
+    sp.set_defaults(func=cmd_due)
+
+    sp = sub.add_parser("since", help="what was added, changed or closed since a date")
+    common(sp, repo=False)
+    sp.add_argument("when", help="YYYY-MM-DD, or a git commit")
+    about(sp)
+    sp.set_defaults(func=cmd_since)
 
     sp = sub.add_parser("verify", help="cross-check source anchors against code")
     common(sp)
@@ -819,6 +944,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--kind", default="Update",
                     help="Creation | Update | Deprecation | Verification | Migration")
     sp.add_argument("--message", required=True)
+    sp.add_argument("--in", dest="scope", metavar="PLACE",
+                    help="keep a separate log for a folder or one concept, such as projects/launch")
     sp.set_defaults(func=cmd_log)
 
     sp = sub.add_parser("finish", help="index + graph + state + validate")

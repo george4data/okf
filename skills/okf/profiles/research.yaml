@@ -8,7 +8,7 @@ types:
     color: "#0f172a"
     body: [Question, Answer so far, What would settle it]
     fields:
-      x-okf-state: { kind: choice, values: [open, answered, dropped], default: open, show: true }
+      x-okf-state: { kind: choice, values: [open, answered, dropped], closed: [answered, dropped], default: open, show: true }
       x-okf-owner: { kind: actor, show: true }
   Finding:
     folder: findings

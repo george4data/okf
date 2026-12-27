@@ -34,7 +34,12 @@ Retrieval then follows the replacement, and the old reasoning is still there.
 3. Update every current page it changes: project state and health, tasks,
    risks. A meeting note alone changes nothing that a later reader will find.
 4. Link both ways: the meeting to its tasks and decisions, and those to it.
-5. Run `okf finish`, then `okf log --kind Update --message "..."`.
+5. Run `okf finish`, then log it for that project:
+   `okf log --in projects/<name> --kind Update --message "..."`. This keeps one
+   `log.md` per project, next to the bundle's own.
+
+For a batch, or notes that touch existing pages, `okf capture` does steps 2 to 4
+in one call and stops duplicates: see [`profile-worklog.md`](profile-worklog.md).
 
 ```bash
 python3 "$OKF" add --bundle <dir> --data - <<'JSON'
@@ -45,6 +50,18 @@ python3 "$OKF" add --bundle <dir> --data - <<'JSON'
  "body": "# Decisions\n\nLaunch moves to 20 January.[^notes]\n"}
 JSON
 ```
+
+## Answering "where are we?"
+
+```bash
+python3 "$OKF" since 2026-12-01 --bundle <dir> --about projects/launch
+python3 "$OKF" due --bundle <dir> --about projects/launch
+```
+
+`since` shows what was added, what changed (`state: waiting → done`), and log
+entries. It compares with git, so commit the bundle regularly. `due` shows what
+is late, due soon, waiting, or past its recheck date. `--about` limits both to a
+concept and those linked with it, so link tasks and meetings to their project.
 
 ## Rules
 

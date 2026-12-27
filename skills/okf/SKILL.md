@@ -7,9 +7,10 @@ description: >-
   anchored to source lines), a project (plans, status, meetings, decisions,
   risks), a work log (tasks and follow-ups from email, chat and meetings),
   research, or a custom domain. Use when asked to "okf create", "okf update",
-  "okf verify", "okf upgrade", "okf context" or "okf viz"; to document a repo
-  for agents or build a knowledge base; to record meeting notes, project status,
-  decisions or tasks to follow up; to add to or retrieve from an existing OKF
+  "okf capture", "okf due", "okf verify", "okf upgrade", "okf context" or "okf
+  viz"; to document a repo for agents or build a knowledge base; to record
+  meeting notes, project status, decisions or tasks to follow up; to ask what is
+  overdue, waiting or changed in a bundle; to add to or retrieve from an existing OKF
   bundle; to check whether recorded knowledge still matches its sources; or to
   migrate an older bundle.
 license: MIT
@@ -65,6 +66,9 @@ where. Run inside a bundle, or pass `--bundle <dir>`.
 |---|---|
 | `create` | Start a bundle and fill it, following the profile's guide |
 | `update` | Bring it up to date. For code, only concepts whose sources changed |
+| `capture` | Record what messages, notes or documents say, without duplicates |
+| `due` | What is late, due soon, waiting, or due for a second look |
+| `since` | What was added, changed or closed since a date |
 | `verify` | Re-check sources; stamp or flag. No authoring |
 | `context` | Retrieve complete concepts for a task as budgeted JSON |
 | `diagrams` | Audit Mermaid fences and run `mermaid-design` checks |
@@ -119,6 +123,12 @@ python3 "$OKF" set decisions/signed-cookies-for-sessions --bundle <dir> \
 - `--by human:<name>` when a person supplied the content (§7); otherwise it is
   recorded as this tool. `verified` cannot be set here.
 - `--dry-run` checks without writing.
+- Text that is a key or token is refused, because git keeps it for ever. Do not
+  use `--allow-sensitive` unless the user says so.
+
+For facts from messages, meetings or documents, use `okf capture` instead. It
+takes a batch, recognizes what is already recorded, and asks when an item may be
+a duplicate: see [profile-worklog.md](reference/profile-worklog.md).
 
 ### Rules that matter
 

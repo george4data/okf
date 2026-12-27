@@ -13,7 +13,8 @@ a knowledge bundle. Extract the reusable result and retain a traceable source.
 For user-supplied requirements without a file, cite a real accessible message
 identifier if available; otherwise describe the source and mark it not mechanically
 verifiable. Never invent a URL, approval, author, or timestamp. Do not persist
-credentials or unnecessary personal data from transcripts.
+credentials or unnecessary personal data from transcripts. `okf capture` records
+a batch and refuses likely secrets and duplicates.
 
 Separate evidence classes explicitly in the body:
 

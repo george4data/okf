@@ -124,6 +124,9 @@ replace an existing install (the old one is kept as `okf.bak`).
 |---|---|
 | `/okf create` | Start a bundle and fill it. For code: scan → cluster → author → verify → emit |
 | `/okf update` | Bring it up to date. For code, only the concepts whose sources changed |
+| `/okf capture` | Record what messages, notes or documents say, without duplicates |
+| `/okf due` | What is late, due soon, waiting, or due for a second look |
+| `/okf since` | What was added, changed or closed since a date |
 | `/okf upgrade` | Migrate an existing bundle to a newer OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `/okf context` | Retrieve task-focused concepts as budgeted JSON |
 | `/okf diagrams` | Audit Mermaid fences, suggest `mermaid-design` blueprints, and run static checks |
@@ -146,6 +149,19 @@ A typical lifecycle for a codebase:
 /okf verify           # cheap; run it in CI or before you trust the bundle
 /okf upgrade          # when a newer OKF spec version ships (e.g. v0.2 → v0.3)
 ```
+
+And for a work log:
+
+```
+/okf capture          # paste messages, or point it at an export; safe to repeat
+/okf due              # what to chase today
+/okf since 2026-12-01 # what moved, for a status update
+```
+
+The skill does not connect to email or chat itself. It works from text you give
+it or a connector your agent already has. It stores summaries and message ids,
+and refuses text that looks like a password or key. That check knows common
+shapes only, so keep a work log in a private place.
 
 ---
 
@@ -294,6 +310,9 @@ okf profile    list the profiles, or show one's types and fields
 okf scan       census, structure, git history, docs, proposed clusters
 okf add        create a concept that is valid OKF v0.3, or refuse
 okf set        change a concept, touching only the values that changed
+okf capture    record facts from messages without making duplicates
+okf due        what is late, due soon, waiting, or due for a second look
+okf since      what was added, changed or closed since a date
 okf skeleton   compress source for an authoring agent: signatures, not bodies
 okf context    retrieve task-relevant concepts as budgeted JSON
 okf index      regenerate index.md at every level
@@ -303,7 +322,7 @@ okf validate   OKF v0.3 conformance
 okf diagrams   audit Mermaid fences, suggest blueprints, and run mermaid-design checks
 okf upgrade    migrate an existing bundle to a newer OKF spec version (--dry-run supported)
 okf state      record a scan, or list the concepts dirtied since it
-okf log        prepend an entry to log.md
+okf log        add an entry to log.md, for the bundle or one project (--in)
 okf finish     index + graph + state + validate, the standard end-of-run step
 ```
 

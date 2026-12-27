@@ -8,7 +8,7 @@ types:
     color: "#0f172a"
     body: [Goal, Where it stands, What is next, Open questions]
     fields:
-      x-okf-state: { kind: choice, values: [proposed, active, paused, done, cancelled], default: active, show: true }
+      x-okf-state: { kind: choice, values: [proposed, active, paused, done, cancelled], closed: [done, cancelled], default: active, show: true }
       x-okf-health: { kind: choice, values: [on-track, at-risk, off-track], show: true }
       x-okf-owner: { kind: actor, show: true }
       x-okf-due: { kind: date, show: true }
@@ -25,7 +25,7 @@ types:
     purpose: One dated outcome that others depend on
     color: "#3b82f6"
     fields:
-      x-okf-state: { kind: choice, values: [open, done, missed, cancelled], default: open, show: true }
+      x-okf-state: { kind: choice, values: [open, done, missed, cancelled], closed: [done, missed, cancelled], default: open, show: true }
       x-okf-owner: { kind: actor, show: true }
       x-okf-due: { kind: date, required: true, show: true }
   Status Update:
@@ -52,7 +52,7 @@ types:
     color: "#f59e0b"
     body: [What, Latest, Done when]
     fields:
-      x-okf-state: { kind: choice, values: [open, waiting, blocked, done, cancelled], default: open, show: true }
+      x-okf-state: { kind: choice, values: [open, waiting, blocked, done, cancelled], closed: [done, cancelled], default: open, show: true }
       x-okf-owner: { kind: actor, show: true }
       x-okf-waiting-on: { kind: actor, show: true }
       x-okf-due: { kind: date, show: true }
@@ -70,7 +70,7 @@ types:
     color: "#db2777"
     body: [Risk, Effect, Mitigation]
     fields:
-      x-okf-state: { kind: choice, values: [open, mitigated, accepted, closed, happened], default: open, show: true }
+      x-okf-state: { kind: choice, values: [open, mitigated, accepted, closed, happened], closed: [closed, happened], default: open, show: true }
       x-okf-severity: { kind: choice, values: [low, medium, high], show: true }
       x-okf-owner: { kind: actor, show: true }
   Person:

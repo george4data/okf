@@ -15,7 +15,7 @@ types:
     color: "#6366f1"
     body: [Must have, Nice to have]
     fields:
-      x-okf-state: { kind: choice, values: [open, filled, closed], default: open, show: true }
+      x-okf-state: { kind: choice, values: [open, filled, closed], closed: [filled, closed], default: open, show: true }
   Interview:
     folder: interviews
     purpose: One conversation with a candidate; never edited later
@@ -39,6 +39,7 @@ same type, their fields are merged.
 | `body` | Suggested headings |
 | `dated` | The date field to put at the front of file names |
 | `fields.<key>.kind` | `choice` (with `values`), `date`, `actor`, `actors` or `text` |
+| `closed` | For `x-okf-state`: values that mean the work is over, so `okf due` leaves it out |
 | `default`, `required`, `show` | Filled in by `add`; refused if missing; shown in `index.md` |
 
 Field names must start with `x-` (§4.1), and `x-okf-` is the convention here.

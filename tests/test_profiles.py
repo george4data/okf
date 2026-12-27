@@ -246,8 +246,7 @@ class GuideTests(unittest.TestCase):
     SKILL = SCRIPTS.parent
 
     def test_examples_in_guides_are_accepted(self):
-        cases = {"SKILL.md": "code", "reference/profile-project.md": "project",
-                 "reference/profile-worklog.md": "worklog"}
+        cases = {"SKILL.md": "code", "reference/profile-project.md": "project"}
         for name, prof in cases.items():
             text = (self.SKILL / name).read_text(encoding="utf-8")
             examples = re.findall(r"<<'JSON'\n(.*?)\nJSON\n", text, re.S)
@@ -273,22 +272,24 @@ class GuideTests(unittest.TestCase):
                                          shown.group(1))
                     self.assertEqual(verify.validate(root / "kb")["warnings"], [])
 
-    def test_worklog_update_example(self):
+    def test_worklog_capture_examples_run_in_order(self):
         text = (self.SKILL / "reference/profile-worklog.md").read_text(encoding="utf-8")
-        source = re.search(r"--append '(sources=.*?)'\n", text).group(1)
+        examples = re.findall(r"<<'JSON'\n(.*?)\nJSON\n", text, re.S)
         with tempfile.TemporaryDirectory() as tmp:
             bundle = Path(tmp).resolve() / "kb"
             okf = [sys.executable, str(SCRIPTS / "okf.py")]
             subprocess.run([*okf, "init", "--profile", "worklog", "--bundle", bundle], check=True,
                            capture_output=True)
-            write.add(bundle, {"type": "Task", "title": "T", "sources": [
-                {"id": "a", "resource": "mid:a@example.com"}]}, "One.[^a]\n", repo=None)
-            got = subprocess.run([*okf, "set", "tasks/t", "--bundle", bundle, "--set", "x-okf-state=done",
-                                  "--append", source], capture_output=True, text=True)
-            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-            fm = document.Document.load(bundle / "tasks/t.md").frontmatter
-            self.assertEqual([s["id"] for s in fm["sources"]], ["a", "lee-0107"])
-            self.assertEqual(fm["x-okf-state"], "done")
+            for raw, outcome in zip(examples, ("added", "updated")):
+                got = subprocess.run([*okf, "capture", "--bundle", bundle, "--data", "-", "--json"],
+                                     input=raw, capture_output=True, text=True)
+                self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+                self.assertEqual([r["outcome"] for r in json.loads(got.stdout)["items"]], [outcome])
+            self.assertEqual(len(examples), 2)
+            fm = document.Document.load(bundle / "tasks/get-the-signed-contract-from-lee.md").frontmatter
+            self.assertEqual(([s["id"] for s in fm["sources"]], fm["x-okf-state"]),
+                             (["lee-1201", "lee-0107"], "done"))
+            self.assertEqual(verify.validate(bundle)["warnings"], [])
 
     def test_custom_profile_example_loads(self):
         text = (self.SKILL / "reference/custom-profiles.md").read_text(encoding="utf-8")

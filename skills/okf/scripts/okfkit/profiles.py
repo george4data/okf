@@ -25,7 +25,9 @@ _FOLDER_RE = re.compile(r"^(?:[\w-][\w. -]*(?:/[\w-][\w. -]*)*)?$")
 _KINDS = {"choice", "date", "actor", "actors", "text"}
 _PROFILE_KEYS = {"name", "title", "description", "scan", "extends", "omit", "types"}
 _TYPE_KEYS = {"folder", "purpose", "color", "body", "fields", "dated"}
-_FIELD_KEYS = {"kind", "values", "default", "required", "show"}
+_FIELD_KEYS = {"kind", "values", "closed", "default", "required", "show"}
+STATE_KEY = "x-okf-state"
+_USUALLY_CLOSED = {"done", "cancelled", "canceled", "closed", "dropped", "completed"}
 
 
 @dataclass
@@ -126,6 +128,9 @@ def read(path: Path, bundle: Path | None = None, _seen: tuple[str, ...] = ()) ->
                 raise bad(f"{where}: needs a `kind` of {', '.join(sorted(_KINDS))}")
             if f["kind"] == "choice" and not isinstance(f.get("values"), list):
                 raise bad(f"{where}: a choice needs `values`")
+            shut = f.get("closed") or []
+            if not isinstance(shut, list) or any(v not in (f.get("values") or []) for v in shut):
+                raise bad(f"{where}: `closed` must list some of its `values`")
             if f.get("default") is not None and field_problem(str(key), f, f["default"]):
                 raise bad(f"{where}: {field_problem(str(key), f, f['default'])}")
         dated = str(spec.get("dated") or "")
@@ -253,6 +258,15 @@ def check_fields(t: Type | None, fm: dict[str, Any]) -> tuple[list[str], list[st
             if why:
                 wrong.append(why)
     return wrong, missing
+
+
+def is_closed(t: Type | None, fm: dict[str, Any]) -> bool:
+    """Whether the work a concept tracks is over, so nobody needs a reminder."""
+    state = fm.get(STATE_KEY)
+    if state in (None, ""):
+        return False
+    spec = (t.fields if t else {}).get(STATE_KEY)
+    return state in (spec["closed"] if spec and "closed" in spec else _USUALLY_CLOSED)
 
 
 def shown(t: Type | None, fm: dict[str, Any]) -> list[str]:

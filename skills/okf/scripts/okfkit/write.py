@@ -12,7 +12,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import citations
+from . import citations, privacy
 from .document import (
     Document,
     KNOWN_STATUSES,
@@ -162,6 +162,20 @@ def _body_problems(fm: dict[str, Any], body: str) -> list[str]:
     return [f"§5.1: footnote `[^{u}]` matches no sources[].id" for u in unknown]
 
 
+def _private(fm: dict[str, Any], body: str, sensitive: str, before: str = "") -> tuple[list[str], list[str]]:
+    """`(reasons to refuse, warnings)` about text that git would keep for ever.
+
+    `sensitive` is `warn` (refuse only what is surely a credential), `refuse`
+    (anything suspicious, for text from messages) or `allow`.
+    """
+    if sensitive == "allow":
+        return [], []
+    text = privacy.text_of(fm, body)
+    sure = list(dict.fromkeys(privacy.credentials(text, before)))
+    maybe = list(dict.fromkeys(privacy.suspicious(text, before)))
+    return (sure + maybe, []) if sensitive == "refuse" else (sure, maybe)
+
+
 def _require_bundle(bundle: Path) -> Path:
     bundle = Path(bundle)
     if not bundle.is_dir():
@@ -179,7 +193,7 @@ def _now_after(before: dict[str, Any]) -> str:
 
 def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = None,
         by: str = TOOL_ACTOR, repo: Path | None = Path("."),
-        dry_run: bool = False) -> dict[str, Any]:
+        dry_run: bool = False, sensitive: str = "warn") -> dict[str, Any]:
     """Create a concept. Raises `Refused`, and writes nothing, if it is not valid."""
     bundle = _require_bundle(bundle)
     fm = copy.deepcopy(fields)
@@ -203,7 +217,8 @@ def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = No
     fm.setdefault("generated", {"by": by, "at": utc_now()})
     _tidy_sources(fm, cid, bundle, repo, ids)
     wrong, missing = check_fields(kind, fm)
-    problems = _check(fm, cid, ids, {}) + wrong + missing + _body_problems(fm, body)
+    private, doubts = _private(fm, body, sensitive)
+    problems = _check(fm, cid, ids, {}) + wrong + missing + _body_problems(fm, body) + private
     if problems:
         raise Refused(problems)
 
@@ -216,7 +231,7 @@ def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = No
         raise OKFError("internal error: the concept does not read back as written")
     if not dry_run:
         atomic_write(path, text)
-    notes = citations.warnings(fm, doc.body)
+    notes = doubts + citations.warnings(fm, doc.body)
     if kind is None and declared(bundle):
         notes.append(f"type `{fm['type']}` is not in this bundle's profiles "
                      f"({', '.join(types)}); that is allowed, but check the spelling")
@@ -277,7 +292,8 @@ def assign(fm: dict[str, Any], dotted: str, value: Any, op: str) -> None:
 
 def update(bundle: Path, cid: str, *, changes: list[tuple[str, str, Any]] = (),
            body: str | None = None, by: str = TOOL_ACTOR, minor: bool = False,
-           repo: Path | None = Path("."), dry_run: bool = False) -> dict[str, Any]:
+           repo: Path | None = Path("."), dry_run: bool = False,
+           sensitive: str = "warn") -> dict[str, Any]:
     """Change a concept. `changes` holds `(op, key, value)`; op is set, append or unset.
 
     A meaningful change moves `generated`, which ends earlier verifications
@@ -317,6 +333,8 @@ def update(bundle: Path, cid: str, *, changes: list[tuple[str, str, Any]] = (),
     problems = [p for p in every(fm) if p not in had]
     if body_changed or not same(fm.get("sources"), before.get("sources")):
         problems += _body_problems(fm, new_body)
+    private, doubts = _private(fm, new_body, sensitive, privacy.text_of(before, doc.body))
+    problems += private
     if problems:
         raise Refused(problems)
 
@@ -329,7 +347,7 @@ def update(bundle: Path, cid: str, *, changes: list[tuple[str, str, Any]] = (),
         doc.save(body_changed=body_changed)
     return {"id": cid, "path": str(doc.path), "action": "set", "written": not dry_run,
             "changed": changed + (["body"] if body_changed else []),
-            "warnings": citations.warnings(fm, new_body)}
+            "warnings": doubts + citations.warnings(fm, new_body)}
 
 
 def default_actor() -> str:

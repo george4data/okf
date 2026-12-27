@@ -3,6 +3,32 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] — Unreleased
+
+Capture and follow-up: turn messages and notes into concepts, and see what needs
+attention.
+
+### Added
+
+- `okf capture`: write a batch of facts. A message already recorded is skipped,
+  a possible duplicate is asked about instead of written, an update adds a dated
+  note under `# History`, and `supersedes` retires the page it replaces.
+- `okf capture --check`: which of these messages are not recorded yet? Messages
+  that gave nothing are remembered as hashes in `.okf/messages.json`.
+- `okf due`: overdue, due soon, waiting, and past `stale_after`. Filter with
+  `--owner`, `--about` and `--days`.
+- `okf since <date|commit>`: what was added, changed, closed or removed, using
+  git, or `generated.at` when the bundle is not in git.
+- `okf log --in <place>`: a separate log for a folder or one project (§9).
+- `closed` in profiles: the states that mean the work is over.
+
+### Security
+
+- `okf add` and `okf set` refuse text in a known key or token format, and warn
+  about likely passwords, card numbers and whole messages. `okf capture` refuses
+  those too. `--allow-sensitive` overrides, and `okf validate` warns about
+  existing ones. Only common shapes are recognized.
+
 ## [0.4.0] — Unreleased
 
 General-purpose: the same OKF v0.3 core for codebases, projects, work logs,

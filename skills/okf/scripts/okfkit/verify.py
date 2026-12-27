@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import unquote
 
-from . import citations
+from . import citations, privacy
 from .document import (
     Document,
     OKF_VERSION,
@@ -504,6 +504,10 @@ def validate(bundle_root: Path) -> dict[str, Any]:
 
         wrong, missing = check_fields(types.get(str(fm.get("type"))), fm)
         for w in wrong + missing:
+            warnings.append({"file": rel, "warning": w})
+
+        said = privacy.text_of(fm, doc.body)
+        for w in dict.fromkeys(privacy.credentials(said) + privacy.suspicious(said)):
             warnings.append({"file": rel, "warning": w})
 
         for w in citations.warnings(fm, doc.body):
