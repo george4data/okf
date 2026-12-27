@@ -20,11 +20,14 @@ from typing import Any
 
 from .document import (
     OKF_VERSION,
+    TOOL_ACTOR,
+    allows_v02_root_fallback,
     bundle_okf_version,
     iter_concepts,
     normalize_sources,
     utc_now,
 )
+from .sources import locate
 
 STATE_DIR = ".okf"
 STATE_FILE = "state.json"
@@ -55,7 +58,21 @@ def save(bundle_root: Path, state: dict[str, Any]) -> Path:
 MAX_HASH_BYTES = 8_000_000
 
 
-def file_hashes(repo: Path, files: list[str] | None = None) -> dict[str, str]:
+def _source_files(repo: Path, bundle: Path | None) -> list[str]:
+    """The repo's files, without the bundle's own when it lives in the repo."""
+    from .scan import list_files
+
+    files = list_files(repo)
+    try:
+        inside = bundle.resolve().relative_to(repo.resolve()).as_posix() if bundle else ""
+    except ValueError:
+        inside = ""
+    if inside == ".":
+        return []
+    return [f for f in files if not (inside and f.startswith(f"{inside}/"))]
+
+
+def file_hashes(repo: Path | None, files: list[str] | None = None) -> dict[str, str]:
     """Content hash per repo-relative file, over the working tree.
 
     Deliberately not `git ls-files -s`: those are *index* object ids, so an
@@ -63,10 +80,10 @@ def file_hashes(repo: Path, files: list[str] | None = None) -> dict[str, str]:
     working-tree change would be invisible to `okf state dirty` — exactly the
     changes an update run exists to catch.
     """
-    from .scan import list_files
-
+    if repo is None:
+        return {}
     repo = Path(repo)
-    targets = files if files is not None else list_files(repo)
+    targets = files if files is not None else _source_files(repo, None)
     out: dict[str, str] = {}
     for rel in targets:
         p = repo / rel
@@ -79,7 +96,9 @@ def file_hashes(repo: Path, files: list[str] | None = None) -> dict[str, str]:
     return out
 
 
-def head_commit(repo: Path) -> str:
+def head_commit(repo: Path | None) -> str:
+    if repo is None:
+        return ""
     try:
         r = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                            capture_output=True, text=True, timeout=30)
@@ -88,41 +107,53 @@ def head_commit(repo: Path) -> str:
         return ""
 
 
-def concept_sources(bundle_root: Path) -> dict[str, list[str]]:
+def concept_sources(bundle_root: Path, repo_root: Path | None) -> dict[str, list[str]]:
     """concept id → the repo paths it claims, from its `sources[]`."""
+    bundle_root = Path(bundle_root)
+    fallback = allows_v02_root_fallback(bundle_okf_version(bundle_root))
     docs = dict(iter_concepts(bundle_root))
     ids = set(docs)
     owned: dict[str, list[str]] = {}
     for cid, doc in docs.items():
         paths: list[str] = []
         for s in normalize_sources(doc.frontmatter):
-            res = str(s.get("resource") or "")
-            if not res or "://" in res:
-                continue
-            p = res.split("#", 1)[0].strip().lstrip("/")
-            if not p:
-                continue
-            # Skip sources that point at another concept in this bundle; keep
-            # everything else, including repo markdown like README.md, which a
-            # blanket `.md` filter would wrongly drop from tracking.
-            if (p[:-3] if p.endswith(".md") else p) in ids:
-                continue
-            paths.append(p)
+            loc = locate(str(s.get("resource") or ""), doc_id=cid, bundle=bundle_root,
+                         repo=repo_root, ids=ids, root_fallback=fallback)
+            if loc.kind == "repo" and loc.rel:
+                paths.append(loc.rel)
         if paths:
             owned[cid] = sorted(set(paths))
     return owned
 
 
-def record(bundle_root: Path, repo_root: Path, *, scan: dict[str, Any] | None = None,
+def asset_sources(bundle_root: Path) -> dict[str, list[str]]:
+    """concept id → the files inside the bundle that it cites, such as a saved PDF."""
+    bundle_root = Path(bundle_root)
+    fallback = allows_v02_root_fallback(bundle_okf_version(bundle_root))
+    docs = dict(iter_concepts(bundle_root))
+    out: dict[str, list[str]] = {}
+    for cid, doc in docs.items():
+        found = set()
+        for s in normalize_sources(doc.frontmatter):
+            loc = locate(str(s.get("resource") or ""), doc_id=cid, bundle=bundle_root,
+                         repo=None, ids=set(docs), root_fallback=fallback)
+            if loc.kind == "asset" and loc.path is not None and loc.path.is_file():
+                found.add(loc.path.resolve().relative_to(bundle_root.resolve()).as_posix())
+        if found:
+            out[cid] = sorted(found)
+    return out
+
+
+def record(bundle_root: Path, repo_root: Path | None, *, scan: dict[str, Any] | None = None,
            note: str = "") -> dict[str, Any]:
-    bundle_root, repo_root = Path(bundle_root), Path(repo_root)
+    bundle_root = Path(bundle_root)
     prev = load(bundle_root)
-    owned = concept_sources(bundle_root)
+    owned = concept_sources(bundle_root, repo_root)
 
     state = {
         "okf_version": bundle_okf_version(bundle_root) or OKF_VERSION,
-        "tool": "okf-skill/0.2",
-        "repo_root": str(repo_root.resolve()),
+        "tool": TOOL_ACTOR,
+        "repo_root": str(Path(repo_root).resolve()) if repo_root else "",
         "created_at": prev.get("created_at") or utc_now(),
         "updated_at": utc_now(),
         "note": note or prev.get("note", ""),
@@ -135,7 +166,9 @@ def record(bundle_root: Path, repo_root: Path, *, scan: dict[str, Any] | None = 
         # Hash the whole tree, not just claimed paths: `dirty` needs a baseline
         # for every file to tell a genuine addition from one that was simply
         # never tracked.
-        "hashes": file_hashes(repo_root),
+        "hashes": file_hashes(repo_root, _source_files(Path(repo_root), bundle_root)) if repo_root else {},
+        "assets": file_hashes(bundle_root, sorted({p for ps in asset_sources(bundle_root).values()
+                                                   for p in ps})),
     }
     save(bundle_root, state)
     return state
@@ -149,29 +182,45 @@ def _expand(claim: str, all_files: list[str]) -> list[str]:
     return [f for f in all_files if f.startswith(prefix)]
 
 
-def dirty(bundle_root: Path, repo_root: Path) -> dict[str, Any]:
+def dirty(bundle_root: Path, repo_root: Path | None) -> dict[str, Any]:
     """Which concepts are stale relative to the recorded scan."""
-    from .scan import list_files
-
-    bundle_root, repo_root = Path(bundle_root), Path(repo_root)
+    bundle_root = Path(bundle_root)
     st = load(bundle_root)
     if not st:
         return {"initialized": False,
-                "reason": "no .okf/state.json — run `okf scan` / `/okf create` first"}
+                "reason": "no .okf/state.json — run `okf finish` first"}
 
-    all_files = list_files(repo_root)
+    assets = asset_sources(bundle_root)
+    then = st.get("assets", {})
+    current = file_hashes(bundle_root, sorted({p for ps in assets.values() for p in ps}))
+    # A file cited since the last run has nothing to be compared with yet.
+    affected: dict[str, list[str]] = {}
+    for cid, paths in assets.items():
+        hits = [p for p in paths if p in then and then[p] != current.get(p)]
+        if hits:
+            affected[cid] = hits
+    if repo_root is None:
+        return {"initialized": True, "repo": False, "last_commit": "", "head_commit": "",
+                "changed_files": len({p for ps in affected.values() for p in ps}),
+                "added_files": 0, "removed_files": 0, "affected_concepts": affected,
+                "orphaned_concepts": {}, "unclaimed_new_files": [], "changed_sample": []}
+
+    repo_root = Path(repo_root)
+    all_files = _source_files(repo_root, bundle_root)
     now = file_hashes(repo_root, all_files)
     before = st.get("hashes", {})
+    # Older releases hashed the bundle itself. Those files did not go away.
+    now_set = set(all_files)
+    before = {p: h for p, h in before.items() if p in now_set or not (repo_root / p).exists()}
 
     changed = sorted(p for p in set(before) | set(now) if before.get(p) != now.get(p))
     added = sorted(p for p in now if p not in before)
     removed = sorted(p for p in before if p not in now)
 
-    owned = concept_sources(bundle_root)
+    owned = concept_sources(bundle_root, repo_root)
     changed_set = set(changed)
-    affected: dict[str, list[str]] = {}
     for cid, claims in owned.items():
-        hits: list[str] = []
+        hits: list[str] = list(affected.get(cid, []))
         for claim in claims:
             hits.extend(f for f in _expand(claim, all_files) if f in changed_set)
             if claim in changed_set:
@@ -193,6 +242,7 @@ def dirty(bundle_root: Path, repo_root: Path) -> dict[str, Any]:
 
     return {
         "initialized": True,
+        "repo": True,
         "last_commit": st.get("last_scan", {}).get("commit", ""),
         "head_commit": head_commit(repo_root),
         "changed_files": len(changed),

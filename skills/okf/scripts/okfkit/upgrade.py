@@ -29,15 +29,19 @@ from . import verify as verify_mod
 from .document import (
     Document,
     OKF_VERSION,
+    OKFError,
     PATH_FIELDS,
     PATH_SUBFIELDS,
     RESERVED,
     bundle_okf_version,
-    dump_yaml,
+    REPO_SCHEME,
+    atomic_write,
+    edit_text,
     format_utc,
     is_known_status,
     is_valid_timestamp,
     is_within_root,
+    iter_concepts,
     iter_markdown_files,
     normalize_parameters,
     normalize_sources,
@@ -50,6 +54,7 @@ from .document import (
     utc_now,
     version_tuple,
 )
+from .sources import locate
 
 UPGRADER_ACTOR = "process:okf-upgrade/0.2"
 
@@ -242,6 +247,58 @@ def _is_bare_bundle_root_path(raw: str, doc_path: Path, bundle_root: Path) -> bo
     return False
 
 
+def _save(doc: Document, fm: dict[str, Any], body: str, rel: str,
+          reviews: list[ReviewItem]) -> None:
+    changed = body != doc.body
+    doc.frontmatter, doc.body = fm, body
+    try:
+        doc.save(body_changed=changed)
+    except OKFError as exc:
+        reviews.append(ReviewItem(
+            file=rel, code="not_written", detail=str(exc),
+            action="The file was left as it was. Make the change by hand, or simplify the frontmatter and run again.",
+        ))
+
+
+def _label_code_sources(bundle_root: Path, repo_root: Path | None,
+                        dry_run: bool) -> tuple[list[Change], list[ReviewItem]]:
+    """Rewrite bare repo paths in `sources[].resource` as `repo:<path>`.
+
+    §6 resolves `src/auth/session.py` from the concept's own directory, so other
+    consumers look for it inside the bundle. Not tied to an OKF version: earlier
+    releases of this skill wrote such paths into v0.3 bundles too.
+    """
+    changes: list[Change] = []
+    reviews: list[ReviewItem] = []
+    docs = dict(iter_concepts(bundle_root))
+    for cid, doc in docs.items():
+        rel = f"{cid}.md"
+        fm = copy.deepcopy(doc.frontmatter)
+        before = len(changes)
+        for idx, src in enumerate(normalize_sources(fm)):
+            raw = str(src.get("resource") or "")
+            loc = locate(raw, doc_id=cid, bundle=bundle_root, repo=repo_root, ids=set(docs))
+            if not loc.legacy:
+                continue
+            is_code = (loc.path is not None and loc.path.exists()) or loc.frag \
+                or src.get("anchor") or src.get("anchor_sha")
+            if not is_code:
+                reviews.append(ReviewItem(
+                    file=rel, code="ambiguous_source_path",
+                    detail=f"sources[{idx}].resource `{raw}` is in neither the bundle nor the repo",
+                    action="Write a repo file as `repo:<path>`, or describe the source in words. Pass --repo if the code is elsewhere.",
+                ))
+                continue
+            src["resource"] = f"{REPO_SCHEME}{raw.lstrip('/')}"
+            changes.append(Change(
+                file=rel, kind="label_code_source",
+                detail=f"sources[{idx}].resource: `{raw}` → `{src['resource']}` (§6)",
+            ))
+        if len(changes) > before and not dry_run:
+            _save(doc, fm, doc.body, rel, reviews)
+    return changes, reviews
+
+
 def _update_root_index_frontmatter(
     bundle_root: Path,
     target_version: str,
@@ -257,14 +314,13 @@ def _update_root_index_frontmatter(
         text = idx_path.read_text(encoding="utf-8")
         try:
             doc = Document.parse(text, path=idx_path)
-            fm = dict(doc.frontmatter) if doc.has_frontmatter else {}
-            body = doc.body
-        except Exception:
-            fm = {}
-            body = text
+            fm = dict(doc.frontmatter)
+        except OKFError as exc:
+            # Rewriting it would delete the bundle's metadata (§8.1).
+            raise OKFError(f"index.md: {exc}; fix it before upgrading") from exc
     else:
         fm = {}
-        body = "# Subdirectories\n"
+        text = "# Subdirectories\n"
 
     before = copy.deepcopy(fm)
     old_v = fm.get("okf_version")
@@ -287,10 +343,7 @@ def _update_root_index_frontmatter(
             ))
 
     if not dry_run and (fm != before or not idx_path.exists()):
-        out = f"---\n{dump_yaml(fm)}\n---\n\n{body.lstrip()}"
-        if not out.endswith("\n"):
-            out += "\n"
-        idx_path.write_text(out, encoding="utf-8")
+        atomic_write(idx_path, edit_text(text, fm))
 
     return changes
 
@@ -431,9 +484,7 @@ def _migrate_0_1_to_0_2(
                 modified = True
 
         if modified and not dry_run:
-            doc.frontmatter = fm
-            doc.body = body
-            md.write_text(doc.serialize(), encoding="utf-8")
+            _save(doc, fm, body, rel, reviews)
 
     changes.extend(_update_root_index_frontmatter(bundle_root, "0.2", dry_run=dry_run))
     return changes, reviews
@@ -692,9 +743,7 @@ def _migrate_0_2_to_0_3(
                 ))
 
         if modified and not dry_run:
-            doc.frontmatter = fm
-            doc.body = body
-            md.write_text(doc.serialize(), encoding="utf-8")
+            _save(doc, fm, body, rel, reviews)
 
     changes.extend(_update_root_index_frontmatter(
         bundle_root, "0.3", dry_run=dry_run, metadata=options.get("metadata"),
@@ -754,6 +803,7 @@ def upgrade(
     finish: bool = True,
     log: bool = True,
     metadata: dict[str, Any] | None = None,
+    repo_root: Path | None = Path("."),
 ) -> dict[str, Any]:
     """Plan or apply an OKF version upgrade on `bundle_root`."""
     bundle_root = Path(bundle_root)
@@ -793,6 +843,11 @@ def upgrade(
         )
         all_changes.extend(ch)
 
+    ch, rev = _label_code_sources(bundle_root, repo_root, dry_run)
+    labelled = len(ch)
+    all_changes.extend(ch)
+    all_reviews.extend(rev)
+
     post: dict[str, Any] = {}
     if not dry_run and (steps or all_changes):
         # Update .okf/state.json okf_version if present without losing tracked hashes.
@@ -826,12 +881,12 @@ def upgrade(
                 "orphans": gstats["orphans"],
             }
 
-        if log and steps:
+        if log and (steps or labelled):
             chain = " → ".join([start_version] + [s.to_version for s in steps])
+            what = f"Upgraded bundle from OKF v{chain}" if steps else "Labelled code sources with `repo:`"
             _append_log(
                 bundle_root,
-                f"Upgraded bundle from OKF v{chain} ({len(all_changes)} automatic change(s), "
-                f"{len(all_reviews)} review item(s)).",
+                f"{what} ({len(all_changes)} automatic change(s), {len(all_reviews)} review item(s)).",
             )
             post["logged"] = True
 

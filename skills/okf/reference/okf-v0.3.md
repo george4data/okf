@@ -85,7 +85,7 @@ key used to attribute individual claims.
 ```yaml
 sources:
   - id: session-impl
-    resource: src/auth/session.py#L40-L88   # URL, bundle path, repo path, or scope
+    resource: repo:src/auth/session.py#L40-L88   # URI, bundle path, or scope
     title: Session creation
     author: "human:dana"                    # authority signal (§7)
     usage_count: 63                         # adoption/liveness over the window
@@ -95,6 +95,10 @@ usage_window: { from: "2025-08-17", to: "2026-08-17" }
 
 `resource` may also be an unfollowable scope descriptor (e.g. `all pull
 requests touching billing/`).
+
+`repo:` is this skill's URI scheme for a file in the described repo. The spec has
+no repo-path form: a bare `src/...` resolves from the concept's own directory
+(§6), so other consumers would look for it inside the bundle.
 
 **Credibility is recorded as signals, never as a score.**
 
@@ -110,9 +114,9 @@ Sessions are signed cookies, not server state.[^session-impl]
 ### §5.2 `generated` and `verified`
 
 ```yaml
-generated: { by: okf-skill/0.2, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.6, at: "2026-08-17T09:00:00Z" }
 verified:
-  - { by: "process:okf-verify/0.1", at: "2026-08-17T09:05:00Z" }
+  - { by: "process:okf-verify/0.3", at: "2026-08-17T09:05:00Z" }
   - { by: "human:dana", at: "2026-08-18T10:00:00Z" }
 ```
 
@@ -176,7 +180,7 @@ instructions, and code (convention only, not a requirement).
 
 Applies to `generated.by`, `verified[].by`, and `sources[].author`:
 
-- `<producer>/<version>` for agents and tools — `okf-skill/0.2`
+- `<producer>/<version>` for agents and tools — `okf-skill/0.6`
 - `<scheme>:<id>` for other actors:
   - `human:<id>` — a person (the **only** scheme granting `human-reviewed`)
   - `team:<id>` — a group (`verified` by `team:` yields `machine-confirmed`)

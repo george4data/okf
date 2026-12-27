@@ -1,0 +1,78 @@
+name: code
+title: Codebase
+description: What a codebase is for, how it works, and the rules it enforces.
+scan: true          # `create` starts from `okf scan`
+types:
+  Codebase:
+    folder: ""
+    purpose: What this is, who runs it, what it does
+    color: "#0f172a"
+  Architecture:
+    folder: architecture
+    purpose: Shape, boundaries, entrypoints, deployment topology
+    color: "#6366f1"
+  Subsystem:
+    folder: subsystems
+    purpose: What one cohesive area owns, and why it exists
+    color: "#3b82f6"
+    body: [What it owns, How it works, Boundaries, Watch out]
+  Module:
+    folder: subsystems
+    purpose: A single significant module (--deep only)
+    color: "#60a5fa"
+  Workflow:
+    folder: workflows
+    purpose: A path through the system, end to end
+    color: "#f59e0b"
+    body: [Flow, Steps, Failure modes]
+  Domain Entity:
+    folder: domain
+    purpose: What a thing is, and its invariants
+    color: "#8b5cf6"
+  Business Rule:
+    folder: domain
+    purpose: A policy the code enforces
+    color: "#a855f7"
+    body: [Rule, Where it is enforced, What breaks if it changes]
+  Constraint:
+    folder: domain
+    purpose: Something that must never happen (--deep only)
+    color: "#db2777"
+  Interface:
+    folder: interfaces
+    purpose: HTTP endpoints, events, CLIs, public APIs
+    color: "#10b981"
+  API Endpoint:
+    folder: interfaces
+    purpose: One route in detail (--deep only)
+    color: "#10b981"
+  Data Store:
+    folder: data
+    purpose: Schema, ownership, migrations, retention
+    color: "#14b8a6"
+  Attested Computation:
+    folder: computations
+    purpose: A sanctioned formula or query (§10)
+    color: "#eab308"
+    body: [Computation]
+  Integration:
+    folder: references
+    purpose: An external system and its contract
+    color: "#06b6d4"
+  Decision:
+    folder: decisions
+    purpose: What was chosen, what was rejected, and why
+    color: "#ef4444"
+    body: [Decision, Context, Alternatives rejected, Consequences]
+  Convention:
+    folder: conventions
+    purpose: House patterns, and what is NOT true
+    color: "#84cc16"
+  Runbook:
+    folder: operations
+    purpose: How to build, deploy and recover
+    color: "#f97316"
+  Reference:
+    folder: references
+    purpose: Mirrored external material
+    color: "#64748b"

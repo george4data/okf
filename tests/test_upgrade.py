@@ -128,8 +128,8 @@ sources:
         # In-bundle bare paths rewritten to `/`-prefixed
         self.assertEqual(rev.frontmatter["executor"]["resource"], "/references/skills/run.md")
         self.assertEqual(rev.frontmatter["attester"]["resource"], "/references/attesters/check.py")
-        # Repo-relative source path left untouched!
-        self.assertEqual(rev.frontmatter["sources"][0]["resource"], "src/billing/rev.py#L10-L20")
+        # A repo path gets a scheme, so that it no longer reads as a bundle path (§6)
+        self.assertEqual(rev.frontmatter["sources"][0]["resource"], "repo:src/billing/rev.py#L10-L20")
         # Space-separated UTC timestamp normalized
         self.assertEqual(rev.frontmatter["sources"][0]["last_modified"], "2026-06-20T12:00:00Z")
         # Indented computation fenced

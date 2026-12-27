@@ -8,11 +8,12 @@ on:
 
 jobs:
   toolkit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04     # later images have no Python 3.9
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.11", "3.13"]
+        yaml: [stdlib, pyyaml]      # both parsers must behave the same
     steps:
       - uses: actions/checkout@v5
         with:
@@ -22,13 +23,17 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install PyYAML
+        if: matrix.yaml == 'pyyaml'
+        run: python -m pip install pyyaml
+
       - name: Byte-compile the toolkit
         run: python -m compileall -q skills/okf/scripts
 
       - name: CLI loads
         run: python skills/okf/scripts/okf.py --help
 
-      - name: Context retrieval tests
+      - name: Tests
         run: python -m unittest discover -s tests -v
 
       - name: End-to-end run against this repo

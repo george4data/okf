@@ -15,39 +15,41 @@ from typing import Any
 from .document import (
     Document,
     OKF_VERSION,
+    OKFError,
     RESERVED,
-    dump_yaml,
+    atomic_write,
+    edit_text,
     is_within_root,
     iter_markdown_files,
+    split_frontmatter,
     stale_state,
     status_of,
     trust_tier,
 )
+from .profiles import Type, display_types, shown
 
 INDEX = "index.md"
 
-# Ordering for the grouped sections, so a reader meets the map before the
-# details. Unlisted types follow, alphabetically.
-TYPE_ORDER = [
-    "Codebase", "Architecture", "Subsystem", "Module", "Workflow",
-    "Domain Entity", "Business Rule", "Constraint", "Interface",
-    "API Endpoint", "Data Store", "Attested Computation", "Integration",
-    "Decision", "Convention", "Runbook", "Reference",
-]
+def _root_text(path: Path, bundle_root: Path, okf_version: str, force: bool) -> str:
+    """The root `index.md` to build on, with its metadata intact (§8.1).
 
-
-def _type_rank(t: str) -> tuple[int, str]:
-    return (TYPE_ORDER.index(t), "") if t in TYPE_ORDER else (len(TYPE_ORDER), t)
-
-
-def _root_frontmatter(path: Path, bundle_root: Path) -> dict[str, Any]:
-    if not path.exists() or not is_within_root(path, bundle_root):
-        return {}
+    Raises `OKFError` if the metadata cannot be read. Regenerating the file
+    would otherwise delete it.
+    """
+    old = ""
+    if path.exists() and is_within_root(path, bundle_root):
+        old = path.read_text(encoding="utf-8")
     try:
-        doc = Document.load(path)
-    except Exception:
-        return {}
-    return dict(doc.frontmatter) if doc.has_frontmatter else {}
+        doc = Document.parse(old, path=path)
+        fm = dict(doc.frontmatter)
+        if force or not fm.get("okf_version"):
+            fm = {"okf_version": str(okf_version),
+                  **{k: v for k, v in fm.items() if k != "okf_version"}}
+        else:
+            fm["okf_version"] = str(fm["okf_version"])
+        return edit_text(old, fm)
+    except OKFError as exc:
+        raise OKFError(f"index.md: {exc}") from exc
 
 
 def _dirs_with_docs(root: Path) -> list[Path]:
@@ -62,9 +64,9 @@ def _dirs_with_docs(root: Path) -> list[Path]:
     return sorted(dirs)
 
 
-def _annotate(fm: dict[str, Any]) -> str:
+def _annotate(fm: dict[str, Any], t: Type | None = None) -> str:
     """Trailing signal markers so a reader can triage without opening the file."""
-    marks = []
+    marks = shown(t, fm)
     st = status_of(fm)
     if st != "stable":
         marks.append(st)
@@ -100,6 +102,12 @@ def regenerate(
     force_version: bool = False,
 ) -> list[str]:
     bundle_root = Path(bundle_root)
+    # First, so that unreadable metadata stops the run before anything is written.
+    raw_fm, _ = split_frontmatter(
+        _root_text(bundle_root / INDEX, bundle_root, okf_version, force_version))
+    root_head = f"---\n{raw_fm}\n---"
+    types = display_types(bundle_root)
+    rank = {name: i for i, name in enumerate(types)}    # the map before the details
     written: list[str] = []
     # deepest first, so a parent can describe a child it has already indexed
     directories = sorted(
@@ -132,7 +140,7 @@ def regenerate(
                 groups[str(fm.get("type") or "Other")].append((
                     str(fm.get("title") or child.stem),
                     child.name,
-                    str(fm.get("description") or "") + _annotate(fm),
+                    str(fm.get("description") or "") + _annotate(fm, types.get(str(fm.get("type")))),
                 ))
 
         is_root = directory == bundle_root
@@ -141,12 +149,7 @@ def regenerate(
 
         lines: list[str] = []
         if is_root:
-            root_fm = _root_frontmatter(directory / INDEX, bundle_root)
-            if force_version or not root_fm.get("okf_version"):
-                root_fm = {"okf_version": str(okf_version), **{k: v for k, v in root_fm.items() if k != "okf_version"}}
-            else:
-                root_fm["okf_version"] = str(root_fm["okf_version"])
-            lines += ["---", dump_yaml(root_fm), "---", ""]
+            lines += [root_head, ""]
 
         if subdirs:
             lines += ["# Subdirectories", ""]
@@ -154,13 +157,13 @@ def regenerate(
                 lines.append(f"* [{name}]({link})" + (f" - {desc}" if desc else ""))
             lines.append("")
 
-        for typ in sorted(groups, key=_type_rank):
+        for typ in sorted(groups, key=lambda t: (rank.get(t, len(rank)), t)):
             lines += [f"# {typ}", ""]
             for title, link, desc in sorted(groups[typ], key=lambda e: e[0].lower()):
                 lines.append(f"* [{title}]({link})" + (f" - {desc}" if desc else ""))
             lines.append("")
 
-        (directory / INDEX).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        atomic_write(directory / INDEX, "\n".join(lines).rstrip() + "\n")
         written.append(str((directory / INDEX).relative_to(bundle_root)))
 
         if not is_root:

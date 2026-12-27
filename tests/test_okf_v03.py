@@ -8,7 +8,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/okf/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from okfkit import context, document, graph, index, verify
+from okfkit import context, document, graph, index, verify, yamlsrc
 
 
 class OkfV03Tests(unittest.TestCase):
@@ -170,8 +170,8 @@ class OkfV03Tests(unittest.TestCase):
                 {"id": "s1", "resource": "src/a.py#L1-L5", "author": "human:dana"},
             ],
         }
-        dumped = document._fallback_dump(sample)
-        parsed = document._fallback_parse(dumped)
+        dumped = yamlsrc.dump(sample)
+        parsed = yamlsrc.load(dumped + "\n")
         self.assertEqual(parsed["okf_version"], "0.3")
         self.assertEqual(parsed["tags"], ["auth", "security"])
         self.assertEqual(parsed["generated"]["at"], "2026-08-17T09:00:00Z")

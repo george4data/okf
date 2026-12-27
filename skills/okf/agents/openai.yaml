@@ -1,4 +1,4 @@
 interface:
   display_name: "Open Knowledge Format"
-  short_description: "Capture and retrieve source-grounded repo knowledge"
-  default_prompt: "Use $okf to capture reusable repository knowledge and retrieve context for my task."
+  short_description: "Capture and retrieve source-grounded knowledge"
+  default_prompt: "Use $okf to capture reusable knowledge from this project and retrieve context for my task."
