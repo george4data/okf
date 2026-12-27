@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """okf — deterministic tooling for building, maintaining, and upgrading an OKF v0.3
-bundle from a codebase.
+bundle: a codebase, a project, a work log, or a domain of your own.
 
 Every subcommand here is mechanical: no model, no network, no tokens. The
 authoring pass that writes concept prose is the agent's job; everything a
 regex, a parser or git can answer is answered here instead.
 
-  okf init      scaffold a bundle in a working directory
+  okf init      start a bundle, or add a profile to one
+  okf profile   list the profiles, or show one's types and fields
   okf scan      passes 0-4: census, structure, git history, docs, clusters
   okf skeleton  compress source files for an authoring agent to read
   okf add       create a concept that is valid OKF v0.3, or refuse
@@ -27,7 +28,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +39,7 @@ from okfkit import context as context_mod
 from okfkit import diagrams as diagrams_mod    # noqa: E402
 from okfkit import graph as graph_mod          # noqa: E402
 from okfkit import index as index_mod          # noqa: E402
+from okfkit import profiles as profiles_mod    # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
 from okfkit import skeleton as skel_mod        # noqa: E402
 from okfkit import state as state_mod          # noqa: E402
@@ -44,30 +48,16 @@ from okfkit import verify as verify_mod        # noqa: E402
 from okfkit import write as write_mod          # noqa: E402
 from okfkit import yamlsrc                     # noqa: E402
 from okfkit.document import (                  # noqa: E402
-    OKF_VERSION, OKFError, TOOL_ACTOR, dump_yaml, utc_now,
+    Document, OKF_VERSION, OKFError, TOOL_ACTOR, atomic_write, edit_text, utc_now,
 )
 
 DEFAULT_BUNDLE = "docs/knowledge"
-
-LAYOUT = [
-    ("architecture", "System shape, boundaries, entrypoints, deployment topology"),
-    ("subsystems", "One concept per cohesive area of the codebase"),
-    ("domain", "Entities, invariants, business rules and vocabulary"),
-    ("interfaces", "HTTP endpoints, events, CLIs, public APIs"),
-    ("data", "Stores, schemas, migrations, retention"),
-    ("workflows", "End-to-end flows that cross subsystem boundaries"),
-    ("decisions", "Architecture decisions and the reasoning behind them"),
-    ("operations", "Build, deploy, runbooks, on-call procedures"),
-    ("conventions", "House patterns, and the anti-knowledge of what is NOT true"),
-    ("computations", "Attested Computations: sanctioned formulas and queries"),
-    ("references", "Mirrored external material and vendor documentation"),
-]
 
 LOG_TEMPLATE = """# Bundle history
 
 ## {date}
 
-- **Initialization**: Bundle scaffolded by `{tool}` (OKF v{version}) for `{repo}`.
+- **Initialization**: Bundle scaffolded by `{tool}` (OKF v{version}){what}.
 """
 
 
@@ -81,50 +71,146 @@ def _out(data, as_json: bool, text: str = "") -> None:
 
 # --------------------------------------------------------------------------
 
+def _find_bundle() -> str:
+    """The working directory when it is a bundle, or the usual place in a repo."""
+    return "." if "okf_version" in profiles_mod.root_metadata(Path(".")) else DEFAULT_BUNDLE
+
+
+def _repo(a: argparse.Namespace, *, quiet: bool = False) -> Path | None:
+    repo, note = profiles_mod.resolve_repo(Path(a.bundle), a.repo)
+    if note and not quiet and not a.json:
+        print(f"note: {note}")
+    return repo
+
+
+def _pick_profile(ref: str, bundle: Path) -> tuple[profiles_mod.Profile, str]:
+    """A profile, and the text to copy into the bundle when `ref` is a file."""
+    if not ref.endswith((".yaml", ".yml")):
+        return profiles_mod.load(ref, bundle), ""
+    prof = profiles_mod.read(Path(ref), bundle)
+    text = Path(ref).read_text(encoding="utf-8")
+    dest = _profile_copy(bundle, prof)
+    if (profiles_mod.BUILTIN / f"{prof.name}.yaml").exists():
+        raise OKFError(f"`{prof.name}` is a built-in profile; give yours another name")
+    if dest.exists() and dest.read_text(encoding="utf-8") != text:
+        raise OKFError(f"{dest} exists and is different; edit that copy instead")
+    return prof, text
+
+
+def _profile_copy(bundle: Path, prof: profiles_mod.Profile) -> Path:
+    return bundle / state_mod.STATE_DIR / "profiles" / f"{prof.name}.yaml"
+
+
 def cmd_init(a: argparse.Namespace) -> int:
-    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
-    bundle.mkdir(parents=True, exist_ok=True)
-    (bundle / state_mod.STATE_DIR).mkdir(exist_ok=True)
+    bundle = Path(a.bundle)
+    idx, log = bundle / "index.md", bundle / "log.md"
+    old = idx.read_text(encoding="utf-8") if idx.exists() else ""
+    root_fm = dict(Document.parse(old, path=idx).frontmatter) if old else {}
+    fresh = not old
+    root_fm.setdefault("okf_version", OKF_VERSION)
+    for key in ("title", "description", "license"):
+        if getattr(a, key) and key not in root_fm:
+            root_fm[key] = getattr(a, key)
+
+    # Check everything before anything is written.
+    if a.repo and not Path(a.repo).is_dir():
+        raise OKFError(f"--repo {a.repo}: no such directory")
+    have = profiles_mod.declared(bundle)
+    picked = [_pick_profile(p, bundle) for p in a.profile]
+    # A bundle from before profiles is `code`; adding one must not take that away.
+    base = have or ([] if fresh else ["code"])
+    names = list(dict.fromkeys(base + [p.name for p, _ in picked])) if picked else have
+    if not names and fresh:
+        names = ["code"]
+    if names and names != have:
+        root_fm[profiles_mod.PROFILE_KEY] = names[0] if len(names) == 1 else names
+    by_name = {p.name: p for p, _ in picked}
+    chosen = [by_name.get(n) or profiles_mod.load(n, bundle) for n in names or ["code"]]
+    about_code = any(p.scan for p in chosen)
+    repo = Path(a.repo or ".").resolve() if a.repo or (fresh and about_code) else None
+    if repo is not None:
+        rel = Path(os.path.relpath(repo, bundle.resolve())).as_posix()
+        root_fm[profiles_mod.REPO_KEY] = rel
 
     created = []
-    idx = bundle / "index.md"
-    if not idx.exists():
-        root_fm: dict[str, str] = {"okf_version": OKF_VERSION}
-        if a.title:
-            root_fm["title"] = a.title
-        if a.description:
-            root_fm["description"] = a.description
-        if a.license:
-            root_fm["license"] = a.license
-        idx.write_text(f"---\n{dump_yaml(root_fm)}\n---\n\n# Subdirectories\n",
-                       encoding="utf-8")
+    text = edit_text(old or "# Subdirectories\n", root_fm)
+    for prof, source in picked:
+        if source:
+            atomic_write(_profile_copy(bundle, prof), source)
+    if text != old:
+        atomic_write(idx, text)
         created.append(str(idx))
-    log = bundle / "log.md"
+    (bundle / state_mod.STATE_DIR).mkdir(exist_ok=True)
     if not log.exists():
         log.write_text(
-            LOG_TEMPLATE.format(date=utc_now()[:10], repo=repo.name, version=OKF_VERSION,
-                                tool=TOOL_ACTOR),
+            LOG_TEMPLATE.format(date=utc_now()[:10], version=OKF_VERSION, tool=TOOL_ACTOR,
+                                what=f" for `{repo.name}`" if repo else ""),
             encoding="utf-8",
         )
         created.append(str(log))
-
     gitignore = bundle / state_mod.STATE_DIR / ".gitignore"
     if a.ignore_state and not gitignore.exists():
         gitignore.write_text("scan.json\n", encoding="utf-8")
         created.append(str(gitignore))
 
     print(f"bundle root : {bundle.resolve()}")
-    print(f"repo root   : {repo}")
-    print(f"okf version : {OKF_VERSION}")
-    print(f"created     : {', '.join(created) or '(nothing new)'}")
-    print("\nsuggested layout (directories are created as concepts land in them):")
-    for name, purpose in LAYOUT:
-        print(f"  {name:<14} {purpose}")
+    print(f"profile     : {', '.join(p.name for p in chosen)}")
+    print(f"repo root   : {repo or root_fm.get(profiles_mod.REPO_KEY) or '(none)'}")
+    print(f"okf version : {root_fm['okf_version']}")
+    print(f"written     : {', '.join(created) or '(nothing new)'}")
+    print("\nconcept types (folders are created as concepts land in them):")
+    _print_types(profiles_mod.types_of(bundle))
+    return 0
+
+
+def _print_types(types: dict) -> None:
+    for t in types.values():
+        print(f"  {t.name:<21} {(t.folder or '.') + '/':<15} {t.purpose}")
+
+
+def _describe_field(key: str, spec: dict) -> str:
+    what = " | ".join(map(str, spec["values"])) if spec["kind"] == "choice" else \
+        {"date": "YYYY-MM-DD", "actor": "human:<name>", "actors": "[human:<name>, ...]",
+         "text": "text"}[spec["kind"]]
+    notes = [n for n in ("required" if spec.get("required") else "",
+                         f"default {spec['default']}" if spec.get("default") is not None else "") if n]
+    return f"{key}: {what}" + (f"  ({', '.join(notes)})" if notes else "")
+
+
+def cmd_profile(a: argparse.Namespace) -> int:
+    bundle = Path(a.bundle)
+    if not a.name:
+        inside = bundle if bundle.is_dir() else None
+        used = profiles_mod.declared(bundle)
+        rows = [profiles_mod.load(n, inside) for n in profiles_mod.available(inside)]
+        if a.json:
+            _out([{"name": p.name, "title": p.title, "description": p.description,
+                   "used": p.name in used} for p in rows], True)
+            return 0
+        for p in rows:
+            print(f"{'*' if p.name in used else ' '} {p.name:<12} {p.description}")
+        if used:
+            print("\n* used by this bundle")
+        return 0
+    prof = profiles_mod.load(a.name, bundle)
+    if a.json:
+        data = asdict(prof)
+        data["path"] = str(prof.path)
+        _out(data, True)
+        return 0
+    print(f"{prof.name}: {prof.description}")
+    for t in prof.types.values():
+        name = f"{'<date>-' if t.dated else ''}<title>.md"
+        print(f"\n{t.name}  ({t.folder + '/' if t.folder else ''}{name})\n  {t.purpose}")
+        if t.body:
+            print(f"  headings: {', '.join(t.body)}")
+        for key, spec in t.fields.items():
+            print(f"  {_describe_field(key, spec)}")
     return 0
 
 
 def cmd_scan(a: argparse.Namespace) -> int:
-    repo = Path(a.repo).resolve()
+    repo = Path(a.repo or ".").resolve()
     result = scan_mod.run(repo, days=a.days)
     if a.out:
         out = Path(a.out)
@@ -139,7 +225,7 @@ def cmd_scan(a: argparse.Namespace) -> int:
 
 
 def cmd_skeleton(a: argparse.Namespace) -> int:
-    repo = Path(a.repo).resolve()
+    repo = _repo(a, quiet=True) or Path(".").resolve()
     paths = list(a.paths)
 
     if a.cluster:
@@ -202,6 +288,7 @@ STATE_HELP = {
     "partial": "has a source that cannot be matched mechanically; not stamped",
     "uncited": "sources matched, but the body does not cite them properly; not stamped",
     "failed": "a source changed, moved out of reach or is missing",
+    "unreachable": "cites a repo that is not available here; stamps left as they are",
     "no-sources": "nothing to check",
 }
 
@@ -281,7 +368,7 @@ def cmd_add(a: argparse.Namespace) -> int:
         if a.body_file:
             body = _read_arg(a.body_file)
         result = write_mod.add(Path(a.bundle), fields, body or "", cid=cid,
-                               by=a.by or write_mod.default_actor(), repo=Path(a.repo),
+                               by=a.by or write_mod.default_actor(), repo=_repo(a, quiet=True),
                                dry_run=a.dry_run)
     except write_mod.Refused as exc:
         return _refused(exc, a.json)
@@ -295,7 +382,7 @@ def cmd_set(a: argparse.Namespace) -> int:
         result = write_mod.update(
             Path(a.bundle), a.id, changes=changes,
             body=_read_arg(a.body_file) if a.body_file else None,
-            by=a.by or write_mod.default_actor(), minor=a.minor, repo=Path(a.repo),
+            by=a.by or write_mod.default_actor(), minor=a.minor, repo=_repo(a, quiet=True),
             dry_run=a.dry_run)
     except write_mod.Refused as exc:
         return _refused(exc, a.json)
@@ -303,12 +390,13 @@ def cmd_set(a: argparse.Namespace) -> int:
 
 
 def cmd_verify(a: argparse.Namespace) -> int:
-    report = verify_mod.verify(Path(a.bundle), Path(a.repo).resolve(),
+    report = verify_mod.verify(Path(a.bundle), _repo(a),
                                stamp=a.stamp, accept=a.accept)
     if a.json:
         _out(report, True)
         return 0
-    print(f"checked {report['concepts']} concepts against {report['repo']}")
+    print(f"checked {report['concepts']} concepts"
+          + (f" against {report['repo']}" if report["repo"] else ""))
     for state, n in sorted(report["by_state"].items()):
         print(f"  {state:<12} {n:<4} {STATE_HELP.get(state, '')}".rstrip())
     show = [r for r in report["results"] if r["state"] != "no-sources"
@@ -355,7 +443,7 @@ def cmd_diagrams(a: argparse.Namespace) -> int:
     try:
         report = diagrams_mod.audit(
             Path(a.bundle),
-            repo_root=Path(a.repo).resolve(),
+            repo_root=_repo(a, quiet=True),
             run_checker=a.check,
         )
     except FileNotFoundError as exc:
@@ -424,7 +512,7 @@ def cmd_upgrade(a: argparse.Namespace) -> int:
             finish=not a.no_finish,
             log=not a.no_log,
             metadata=metadata or None,
-            repo_root=Path(a.repo),
+            repo_root=_repo(a),
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -461,7 +549,7 @@ def cmd_upgrade(a: argparse.Namespace) -> int:
 
 
 def cmd_state(a: argparse.Namespace) -> int:
-    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
+    bundle, repo = Path(a.bundle), _repo(a)
     if a.action == "record":
         scan_file = bundle / ".okf" / "scan.json"
         scan_data = None
@@ -472,7 +560,7 @@ def cmd_state(a: argparse.Namespace) -> int:
                 pass
         st = state_mod.record(bundle, repo, scan=scan_data, note=a.note)
         _out(st, a.json,
-             f"recorded {len(st['concepts'])} concepts, "
+             f"recorded {len(st['concepts'])} concepts citing code, "
              f"{len(st['hashes'])} tracked files @ {st['last_scan']['commit'][:8] or 'no-git'}")
         return 0
 
@@ -483,7 +571,8 @@ def cmd_state(a: argparse.Namespace) -> int:
     if not d.get("initialized"):
         print(d["reason"])
         return 2
-    print(f"last scan   {d['last_commit'][:8] or '(no git)'}  →  head {d['head_commit'][:8] or '(no git)'}")
+    if d["repo"]:
+        print(f"last scan   {d['last_commit'][:8] or '(no git)'}  →  head {d['head_commit'][:8] or '(no git)'}")
     print(f"changed     {d['changed_files']} files "
           f"(+{d['added_files']} added, -{d['removed_files']} removed)")
     print(f"\naffected concepts ({len(d['affected_concepts'])}) — re-author these:")
@@ -535,7 +624,7 @@ def cmd_log(a: argparse.Namespace) -> int:
 
 
 def cmd_finish(a: argparse.Namespace) -> int:
-    bundle, repo = Path(a.bundle), Path(a.repo).resolve()
+    bundle, repo = Path(a.bundle), _repo(a)
     written = index_mod.regenerate(bundle)
     print(f"indexes     {len(written)} regenerated")
 
@@ -554,7 +643,8 @@ def cmd_finish(a: argparse.Namespace) -> int:
               "nowhere; usually a missing cross-link, not a real island")
 
     st = state_mod.record(bundle, repo, scan=scan_data)
-    print(f"state       {len(st['concepts'])} concepts, {len(st['hashes'])} tracked files")
+    print(f"state       {len(st['concepts'])} concepts citing code, {len(st['hashes'])} code files, "
+          f"{len(st['assets'])} cited files in the bundle")
 
     report = verify_mod.validate(bundle)
     print(f"conformance {'OK' if report['conformant'] else 'FAILED'} "
@@ -585,20 +675,30 @@ def main(argv: list[str] | None = None) -> int:
 
     def common(sp, bundle=True, repo=True):
         if bundle:
-            sp.add_argument("--bundle", default=DEFAULT_BUNDLE,
-                            help=f"bundle root (default: {DEFAULT_BUNDLE})")
+            sp.add_argument("--bundle",
+                            help="bundle root (default: this directory if it is a bundle, "
+                                 f"else {DEFAULT_BUNDLE})")
         if repo:
-            sp.add_argument("--repo", default=".", help="codebase root (default: .)")
+            sp.add_argument("--repo", help="code the bundle describes (default: the one recorded "
+                                            "in index.md; else . for a code bundle)")
         sp.add_argument("--json", action="store_true", help="emit JSON")
 
-    sp = sub.add_parser("init", help="scaffold a bundle")
+    sp = sub.add_parser("init", help="start a bundle, or add a profile to one")
     common(sp)
+    sp.add_argument("--profile", action="append", default=[], metavar="NAME|FILE",
+                    help="kind of knowledge: code (default), project, worklog, or your own "
+                         "YAML file; repeat to combine")
     sp.add_argument("--ignore-state", action="store_true",
                     help="write .okf/.gitignore so scan.json stays out of git")
     sp.add_argument("--title", help="bundle display title for root index.md (§8.1)")
     sp.add_argument("--description", help="one-sentence bundle scope for root index.md (§8.1)")
     sp.add_argument("--license", help="SPDX license expression or path for root index.md (§8.1)")
     sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("profile", help="list profiles, or show one's types and fields")
+    common(sp, repo=False)
+    sp.add_argument("name", nargs="?")
+    sp.set_defaults(func=cmd_profile)
 
     sp = sub.add_parser("scan", help="passes 0-4, deterministic")
     common(sp, bundle=False)
@@ -727,6 +827,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(func=cmd_finish)
 
     a = p.parse_args(argv)
+    if getattr(a, "bundle", "") is None:
+        a.bundle = _find_bundle()
     try:
         return a.func(a)
     except (OKFError, OSError) as exc:

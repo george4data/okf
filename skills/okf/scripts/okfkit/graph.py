@@ -34,6 +34,7 @@ from .document import (
     trust_tier,
     utc_now,
 )
+from .profiles import display_types
 
 # Inline markdown links whose target is a .md file, optional #fragment.
 _LINK_RE = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+?\.md)(?:#[^)\s]*)?\s*\)")
@@ -55,33 +56,15 @@ EDGE_KINDS = {
     "depends_on": {"label": "depends on", "color": "#0ea5e9", "style": "dotted"},
 }
 
+# Types from other producers, so that the viewer renders any OKF bundle
+# sensibly. Our own types get their colours from the profiles.
 TYPE_PALETTE = {
-    "Codebase": "#0f172a",
-    "Architecture": "#6366f1",
-    "Subsystem": "#3b82f6",
-    "Module": "#60a5fa",
-    "Domain Entity": "#8b5cf6",
-    "Business Rule": "#a855f7",
-    "Interface": "#10b981",
-    "API Endpoint": "#10b981",
-    "Data Store": "#14b8a6",
-    "Workflow": "#f59e0b",
-    "Decision": "#ef4444",
-    "Runbook": "#f97316",
-    "Convention": "#84cc16",
-    "Integration": "#06b6d4",
-    "Attested Computation": "#eab308",
-    "Reference": "#64748b",
-    "Constraint": "#db2777",
-    # Types used by the format's own data-catalog bundles, so this viewer
-    # renders any OKF bundle sensibly, not only codebase ones.
     "BigQuery Dataset": "#8b5cf6",
     "BigQuery Table": "#3b82f6",
     "Metric": "#a855f7",
     "Policy": "#ef4444",
     "Playbook": "#f97316",
     "Skill": "#14b8a6",
-    # Design/research workspaces: knowledge that precedes an implementation.
     "Knowledge Base": "#0f172a",
     "Product Idea": "#ec4899",
     "Product Spec": "#d946ef",
@@ -192,6 +175,8 @@ def build(bundle_root: Path, *, name: str | None = None,
 
     docs = dict(iter_concepts(bundle_root))
     ids = set(docs)
+    palette = {**TYPE_PALETTE,
+               **{t.name: t.color for t in display_types(bundle_root).values() if t.color}}
 
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
@@ -252,7 +237,7 @@ def build(bundle_root: Path, *, name: str | None = None,
             "verified": normalize_verified(fm),
             "verified_current": current_verified(fm),
             "sources": normalize_sources(fm),
-            "color": TYPE_PALETTE.get(str(fm.get("type") or ""), DEFAULT_COLOR),
+            "color": palette.get(str(fm.get("type") or ""), DEFAULT_COLOR),
             # Body length is a weak signal, so keep its influence narrow: a
             # wide range pins every substantial concept at the cap and the
             # oversized circles then bury their own labels.
@@ -283,7 +268,7 @@ def build(bundle_root: Path, *, name: str | None = None,
         "reading_note": (
             "Machine entry point for this OKF bundle. `adjacency` maps each "
             "concept id to its typed in/out edges as '<kind>:<concept id>'. "
-            "Open docs/knowledge/<id>.md to read a concept. Prefer this file "
+            "Open <bundle>/<id>.md to read a concept. Prefer this file "
             "over viz.html, which is the same data wrapped in presentation."
         ),
         "edge_kinds": EDGE_KINDS,

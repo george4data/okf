@@ -54,6 +54,7 @@ from .document import (
     utc_now,
 )
 from .diagrams import extract_mermaid_blocks
+from .profiles import active, check_fields, types_of
 from .sources import locate
 
 VERIFIER = "process:okf-verify/0.3"
@@ -111,7 +112,7 @@ def _find_moved(lines: list[str], sha: str, start: int, length: int, anchor: str
 
 
 def check_source(
-    repo: Path,
+    repo: Path | None,
     bundle: Path,
     entry: dict[str, Any],
     concept_ids: set[str],
@@ -127,11 +128,14 @@ def check_source(
     out: dict[str, Any] = {"id": entry.get("id", ""), "resource": raw, "checked": False}
     loc = locate(raw, doc_id=doc_id, bundle=bundle, repo=repo,
                  ids=concept_ids, root_fallback=root_fallback)
+    out["kind"] = loc.kind
 
     if loc.kind == "empty":
         return {**out, "verdict": "malformed", "detail": loc.detail}
     if loc.kind in ("external", "descriptor"):
         return {**out, "verdict": loc.kind, "detail": loc.detail}
+    if loc.kind == "repo" and loc.path is None:
+        return {**out, "verdict": "unreachable", "detail": loc.detail}
     if loc.kind == "concept" or loc.path is None:
         return {**out, "verdict": "exists", "detail": loc.detail}
     if not loc.path.exists():
@@ -197,6 +201,8 @@ def _concept_state(sources: list[dict[str, Any]], checks: list[dict[str, Any]],
         return "no-sources"
     if any(c["verdict"] in BAD for c in checks):
         return "failed"
+    if any(c["verdict"] == "unreachable" for c in checks):
+        return "unreachable"
     if not all(c["checked"] for c in checks):
         return "partial"
     if not set(cites["cited"]) - set(cites["unknown"]) or cites["unknown"]:
@@ -204,7 +210,7 @@ def _concept_state(sources: list[dict[str, Any]], checks: list[dict[str, Any]],
     return "ok"
 
 
-def _accept(entry: dict[str, Any], repo: Path, bundle: Path, ids: set[str],
+def _accept(entry: dict[str, Any], repo: Path | None, bundle: Path, ids: set[str],
             doc_id: str, root_fallback: bool) -> None:
     """Forget the old hash of a drifted span, following its anchor if it moved."""
     raw = str(entry.get("resource") or "")
@@ -222,14 +228,16 @@ def _accept(entry: dict[str, Any], repo: Path, bundle: Path, ids: set[str],
     entry.pop("anchor_sha", None)
 
 
-def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
+def verify(bundle_root: Path, repo_root: Path | None, *, stamp: bool = False,
            accept: Iterable[str] = ()) -> dict[str, Any]:
     """Check every source. Writes only with `stamp`, or to the `accept`ed concepts.
 
     `accept` names concepts whose changed sources somebody has re-read; their
-    hashes are recorded again.
+    hashes are recorded again. Without a `repo_root`, concepts that cite code are
+    `unreachable`, and keep whatever stamps they have.
     """
-    bundle_root, repo_root = Path(bundle_root), Path(repo_root)
+    bundle_root = Path(bundle_root)
+    repo_root = Path(repo_root) if repo_root is not None else None
     concepts = dict(iter_concepts(bundle_root))
     ids = set(concepts)
     accepted = {a[:-3] if a.endswith(".md") else a for a in accept}
@@ -247,9 +255,13 @@ def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
         return [check_source(repo_root, bundle_root, e, ids, doc_id=cid, root_fallback=fallback)
                 for e in entries]
 
+    first = {cid: run(cid, normalize_sources(doc.frontmatter)) for cid, doc in concepts.items()}
+    if stamp and repo_root is not None:
+        _refuse_wrong_repo((c for cs in first.values() for c in cs), repo_root)
+
     for cid, doc in concepts.items():
         entries = normalize_sources(doc.frontmatter)     # the live entries, not copies
-        checks = run(cid, entries)
+        checks = first[cid]
         if cid in accepted:
             for e, c in zip(entries, checks):
                 if c["verdict"] == "drifted":
@@ -271,7 +283,7 @@ def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
         took_back = False
         if state == "ok":
             _stamp(doc.frontmatter)
-        else:
+        elif state != "unreachable":
             took_back = _withdraw(doc.frontmatter)
         try:
             doc.save()
@@ -291,7 +303,7 @@ def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
 
     return {
         "bundle": str(bundle_root),
-        "repo": str(repo_root),
+        "repo": str(repo_root) if repo_root is not None else None,
         "checked_at": utc_now(),
         "concepts": len(concepts),
         "by_state": counts,
@@ -301,6 +313,14 @@ def verify(bundle_root: Path, repo_root: Path, *, stamp: bool = False,
         "unwritable": unwritable,
         "results": results,
     }
+
+
+def _refuse_wrong_repo(checks: Iterable[dict[str, Any]], repo: Path) -> None:
+    """Stop before every stamp is withdrawn because `--repo` names another project."""
+    code = [c for c in checks if c["kind"] == "repo"]
+    if len(code) >= 3 and all(c["verdict"] == "missing" for c in code):
+        raise OKFError(f"none of the {len(code)} cited files exist under {repo}; "
+                       "is --repo right? Nothing was changed")
 
 
 def _own_current(fm: dict[str, Any]) -> list[dict[str, Any]]:
@@ -378,10 +398,13 @@ def validate(bundle_root: Path) -> dict[str, Any]:
     declared_version = bundle_okf_version(bundle_root)
     use_v02_fallback = allows_v02_root_fallback(declared_version)
     ids = {cid for cid, _ in iter_concepts(bundle_root)}
+    types = types_of(bundle_root)
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     concept_count = 0
     non_concept_count = 0
+    for problem in active(bundle_root)[1]:
+        warnings.append({"file": "index.md", "warning": problem})
 
     for md in iter_markdown_files(bundle_root):
         rel = str(md.relative_to(bundle_root))
@@ -479,17 +502,19 @@ def validate(bundle_root: Path) -> dict[str, Any]:
             if src.get("last_modified") not in (None, "") and not is_valid_timestamp(src.get("last_modified")):
                 warnings.append({"file": rel, "warning": f"§5: invalid RFC 3339 sources[{idx}].last_modified `{src.get('last_modified')}`"})
 
+        wrong, missing = check_fields(types.get(str(fm.get("type"))), fm)
+        for w in wrong + missing:
+            warnings.append({"file": rel, "warning": w})
+
         for w in citations.warnings(fm, doc.body):
             warnings.append({"file": rel, "warning": w})
 
         if not use_v02_fallback:
-            # Locating against a repo root that does not exist finds only what
-            # any other OKF consumer would find.
+            # With no repo, this finds only what any other OKF consumer would.
             cid = rel[:-3]
-            nowhere = bundle_root / ".okf" / "no-repo"
             bare = [str(src.get("resource")) for src in normalize_sources(fm)
                     if locate(str(src.get("resource") or ""), doc_id=cid, bundle=bundle_root,
-                              repo=nowhere, ids=ids).legacy]
+                              repo=None, ids=ids).legacy]
             if bare:
                 warnings.append({"file": rel, "warning":
                                  f"§6: `{bare[0]}`{f' and {len(bare) - 1} more' if len(bare) > 1 else ''} "

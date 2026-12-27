@@ -32,6 +32,7 @@ from .document import (
     utc_now,
 )
 from .graph import resolve_target
+from .profiles import ACTOR_RE, check_fields, declared, types_of
 from .sources import locate
 from .yamlsrc import same
 
@@ -46,7 +47,6 @@ _SOURCE_KEYS = {"id", "resource", "title", "author", "usage_count", "last_modifi
 # Written by this skill before OKF v0.3 recommended the `x-` prefix.
 _LEGACY_KEYS = {"not"}
 TEXT_KEYS = ("title", "description", "resource", "runtime", "computation", "superseded_by")
-_ACTOR_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:\S+|[^\s:/]+/\S+)$")
 _ID_RE = re.compile(r"^[^\s\]\[^]+$")
 
 
@@ -100,7 +100,7 @@ def _check(fm: dict[str, Any], cid: str, ids: set[str], before: dict[str, Any]) 
         bad.append(f"§5: `stale_after: {fm['stale_after']}` must be YYYY-MM-DD, or a date-time with an offset")
     gen = fm.get("generated")
     if gen is not None:
-        if not isinstance(gen, dict) or not _ACTOR_RE.match(str(gen.get("by") or "")):
+        if not isinstance(gen, dict) or not ACTOR_RE.match(str(gen.get("by") or "")):
             bad.append("§7: `generated.by` must look like `producer/version` or `human:name`")
         elif gen.get("at") is not None and not is_valid_timestamp(gen["at"]):
             bad.append(f"§5: `generated.at: {gen['at']}` is not an RFC 3339 date-time")
@@ -124,7 +124,7 @@ def _check(fm: dict[str, Any], cid: str, ids: set[str], before: dict[str, Any]) 
             seen.add(str(sid))
         if src.get("last_modified") not in (None, "") and not is_valid_timestamp(src["last_modified"]):
             bad.append(f"§5: sources[{i}].last_modified `{src['last_modified']}` is not RFC 3339")
-        if src.get("author") and not _ACTOR_RE.match(str(src["author"])):
+        if src.get("author") and not ACTOR_RE.match(str(src["author"])):
             bad.append(f"§7: sources[{i}].author `{src['author']}` must look like `human:name` or `team:name`")
         for k in src:
             if k not in _SOURCE_KEYS and not str(k).startswith("x-") and k not in old:
@@ -135,7 +135,7 @@ def _check(fm: dict[str, Any], cid: str, ids: set[str], before: dict[str, Any]) 
     return bad
 
 
-def _tidy_sources(fm: dict[str, Any], cid: str, bundle: Path, repo: Path, ids: set[str]) -> None:
+def _tidy_sources(fm: dict[str, Any], cid: str, bundle: Path, repo: Path | None, ids: set[str]) -> None:
     """Label repo files, so that they do not read as files in the bundle (§6)."""
     for src in normalize_sources(fm):
         raw = src.get("resource")
@@ -178,14 +178,18 @@ def _now_after(before: dict[str, Any]) -> str:
 
 
 def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = None,
-        by: str = TOOL_ACTOR, repo: Path = Path("."), dry_run: bool = False) -> dict[str, Any]:
+        by: str = TOOL_ACTOR, repo: Path | None = Path("."),
+        dry_run: bool = False) -> dict[str, Any]:
     """Create a concept. Raises `Refused`, and writes nothing, if it is not valid."""
     bundle = _require_bundle(bundle)
     fm = copy.deepcopy(fields)
+    types = types_of(bundle)
+    kind = types.get(str(fm.get("type")))
+    for key, spec in (kind.fields if kind else {}).items():
+        if spec.get("default") is not None:
+            fm.setdefault(key, spec["default"])
     if not cid:
-        if not slug(str(fm.get("title") or "")):
-            raise Refused(["give --id, or a title to make one from"])
-        cid = f"{slug(str(fm.get('type') or 'concept'))}/{slug(str(fm['title']))}"
+        cid = _default_id(fm, kind)
     cid = clean_id(cid)
     path = bundle / f"{cid}.md"
     if not is_within_root(path, bundle):
@@ -198,7 +202,8 @@ def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = No
     ids = {c for c, _ in iter_concepts(bundle)}
     fm.setdefault("generated", {"by": by, "at": utc_now()})
     _tidy_sources(fm, cid, bundle, repo, ids)
-    problems = _check(fm, cid, ids, {}) + _body_problems(fm, body)
+    wrong, missing = check_fields(kind, fm)
+    problems = _check(fm, cid, ids, {}) + wrong + missing + _body_problems(fm, body)
     if problems:
         raise Refused(problems)
 
@@ -211,8 +216,24 @@ def add(bundle: Path, fields: dict[str, Any], body: str, *, cid: str | None = No
         raise OKFError("internal error: the concept does not read back as written")
     if not dry_run:
         atomic_write(path, text)
+    notes = citations.warnings(fm, doc.body)
+    if kind is None and declared(bundle):
+        notes.append(f"type `{fm['type']}` is not in this bundle's profiles "
+                     f"({', '.join(types)}); that is allowed, but check the spelling")
     return {"id": cid, "path": str(path), "action": "add", "written": not dry_run,
-            "warnings": citations.warnings(fm, doc.body)}
+            "warnings": notes}
+
+
+def _default_id(fm: dict[str, Any], kind: Any) -> str:
+    """`<folder>/<title>`, with the date in front for things that happened once."""
+    name = slug(str(fm.get("title") or ""))
+    if not name:
+        raise Refused(["give --id, or a title to make one from"])
+    if kind and kind.dated and isinstance(fm.get(kind.dated), str):
+        day = fm[kind.dated][:10]
+        name = name if name.startswith(day) else f"{day}-{name}"
+    folder = kind.folder if kind else slug(str(fm.get("type") or "concept"))
+    return f"{folder}/{name}" if folder else name
 
 
 def assign(fm: dict[str, Any], dotted: str, value: Any, op: str) -> None:
@@ -256,7 +277,7 @@ def assign(fm: dict[str, Any], dotted: str, value: Any, op: str) -> None:
 
 def update(bundle: Path, cid: str, *, changes: list[tuple[str, str, Any]] = (),
            body: str | None = None, by: str = TOOL_ACTOR, minor: bool = False,
-           repo: Path = Path("."), dry_run: bool = False) -> dict[str, Any]:
+           repo: Path | None = Path("."), dry_run: bool = False) -> dict[str, Any]:
     """Change a concept. `changes` holds `(op, key, value)`; op is set, append or unset.
 
     A meaningful change moves `generated`, which ends earlier verifications
@@ -286,8 +307,14 @@ def update(bundle: Path, cid: str, *, changes: list[tuple[str, str, Any]] = (),
         fm["generated"] = gen
 
     # A problem the concept already had must not block an unrelated edit.
-    had = _check(before, cid, set(docs), before)
-    problems = [p for p in _check(fm, cid, set(docs), before) if p not in had]
+    types = types_of(bundle)
+
+    def every(meta: dict[str, Any]) -> list[str]:
+        wrong, missing = check_fields(types.get(str(meta.get("type"))), meta)
+        return _check(meta, cid, set(docs), before) + wrong + missing
+
+    had = every(before)
+    problems = [p for p in every(fm) if p not in had]
     if body_changed or not same(fm.get("sources"), before.get("sources")):
         problems += _body_problems(fm, new_body)
     if problems:

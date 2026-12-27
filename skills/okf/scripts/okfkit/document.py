@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover
 from . import yamlsrc
 
 OKF_VERSION = "0.3"
-TOOL_ACTOR = "okf-skill/0.3"
+TOOL_ACTOR = "okf-skill/0.4"
 DELIM = "---"
 RESERVED = {"index.md", "log.md"}
 

@@ -3,20 +3,27 @@
 [![ci](https://github.com/george4data/okf/actions/workflows/ci.yml/badge.svg)](https://github.com/george4data/okf/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Turn a codebase into a knowledge bundle your agents can actually read — and
-keep it honest as the code moves.**
+**Capture what a codebase, a project or a pile of messages taught you, in a form
+your agents can read — and keep it honest as things change.**
 
 `okf` is an [Agent Skill](https://agentskills.io) that builds, maintains, and
 upgrades an
 [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
-v0.3 bundle at `./docs/knowledge`: architecture, subsystems, domain rules,
-interfaces, data stores, workflows and decisions, written as linked markdown
-concepts where **every non-obvious claim is anchored to real source lines** —
-plus a `graph.json` for agents and a `viz.html` for humans.
+v0.3 bundles: linked markdown concepts where **every non-obvious claim says
+where it came from**, plus a `graph.json` for agents and a `viz.html` for
+humans. It is a folder of text files, so git gives you history and review.
+
+| Profile | Captures |
+|---|---|
+| `code` | What a codebase is for, how it works, the rules it enforces |
+| `project` | Plans, status over time, meetings, decisions, risks |
+| `worklog` | Tasks and follow-ups from email, chat and meetings |
+| `research` | Questions, sources read, findings |
+| your own | [One YAML file](skills/okf/reference/custom-profiles.md), no code |
 
 The point is not more documentation. It is documentation that can be
 *re-checked*. Run `/okf verify` and the toolkit walks every anchor back to the
-code it claims to describe, and tells you which claims have drifted.
+lines it claims to describe, and tells you which claims have drifted.
 
 ---
 
@@ -115,19 +122,22 @@ replace an existing install (the old one is kept as `okf.bak`).
 
 | Command | Does |
 |---|---|
-| `/okf create` | Full pipeline: scan → cluster → author → verify → emit |
-| `/okf update` | Re-author only the concepts whose sources changed |
+| `/okf create` | Start a bundle and fill it. For code: scan → cluster → author → verify → emit |
+| `/okf update` | Bring it up to date. For code, only the concepts whose sources changed |
 | `/okf upgrade` | Migrate an existing bundle to a newer OKF version (e.g. v0.1/v0.2 → v0.3) |
 | `/okf context` | Retrieve task-focused concepts as budgeted JSON |
 | `/okf diagrams` | Audit Mermaid fences, suggest `mermaid-design` blueprints, and run static checks |
-| `/okf verify` | Re-check every source against the code. No authoring |
+| `/okf verify` | Re-check every source. No authoring |
 | `/okf viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
 
-Depth flags for `create`: `--quick` for the deterministic passes only (no model
+Or just ask: "start a work log in ~/notes/work and add the follow-ups from this
+thread", or "record this meeting in the launch project".
+
+Depth flags for `create` on code: `--quick` for the deterministic passes only (no model
 authoring, seconds), the default **standard** for ~20–50 concepts, and `--deep`
 for per-module concepts, business rules and labeled decision hypotheses (60–150+).
 
-A typical lifecycle:
+A typical lifecycle for a codebase:
 
 ```
 /okf create           # once, on a repo you want documented
@@ -226,8 +236,8 @@ python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge \
 - **Applied automatically:** migrates v0.1 `timestamp` → `generated` and
   `# Citations` → `sources`; prefixes bare in-bundle path fields with `/` while
   labelling repo files in `sources[].resource` as `repo:<path>` (pass `--repo`
-  if the code is elsewhere); normalizes space-separated UTC timestamps; converts indented `# Computation` blocks to
-  fenced blocks; updates `okf_version` while preserving root `index.md`
+  if the code is elsewhere); normalizes space-separated UTC timestamps; converts
+  indented `# Computation` blocks to fenced blocks; updates `okf_version` while preserving root `index.md`
   metadata; updates `.okf/state.json` and logs the migration in `log.md`.
 - **Flagged as review items (never fabricated):** concepts whose trust tier
   dropped under §5.3 (`verified.at < generated.at`), deprecated concepts
@@ -238,6 +248,8 @@ python3 skills/okf/scripts/okf.py upgrade --bundle docs/knowledge \
 ---
 
 ## What you get
+
+For a codebase, by default in the repo:
 
 ```
 docs/knowledge/
@@ -257,6 +269,11 @@ docs/knowledge/
 └── .okf/                 scan cache and state, for incremental updates
 ```
 
+A bundle can also live outside any repo. It records where its code is, if it has
+any, so commands work from anywhere. A work log has `tasks/`, `meetings/`,
+`conversations/`, `decisions/` and `people/` instead, and its `tasks/index.md`
+shows each task's state, owner and due date.
+
 Every concept is plain markdown with YAML frontmatter, so it renders on GitHub
 and diffs like code. Agents read `graph.json` first — one small read gives the
 entire topology — and open only the concepts they need.
@@ -272,7 +289,8 @@ break if it changed. No token is ever spent rediscovering an import edge, a
 route table, a file owner or a churn count.
 
 ```
-okf init       scaffold a bundle in a working directory
+okf init       start a bundle, or add a profile to one
+okf profile    list the profiles, or show one's types and fields
 okf scan       census, structure, git history, docs, proposed clusters
 okf add        create a concept that is valid OKF v0.3, or refuse
 okf set        change a concept, touching only the values that changed
@@ -280,7 +298,7 @@ okf skeleton   compress source for an authoring agent: signatures, not bodies
 okf context    retrieve task-relevant concepts as budgeted JSON
 okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
-okf verify     check every source against the code (--stamp, --accept <id>)
+okf verify     check every source still says what it said (--stamp, --accept <id>)
 okf validate   OKF v0.3 conformance
 okf diagrams   audit Mermaid fences, suggest blueprints, and run mermaid-design checks
 okf upgrade    migrate an existing bundle to a newer OKF spec version (--dry-run supported)
@@ -333,8 +351,9 @@ the field that most often stops an agent from confidently doing the wrong thing.
 ├── plugin.json           Claude Code plugin manifest
 └── marketplace.json      makes this repo its own single-plugin marketplace
 skills/okf/
-├── SKILL.md              the skill: workflows, frontmatter contract, rules
-├── reference/            OKF v0.3 rules, concept taxonomy, authoring brief
+├── SKILL.md              the skill: what applies to every bundle
+├── profiles/             one YAML file per domain: types, folders, fields
+├── reference/            a guide per profile, and the OKF v0.3 rules
 └── scripts/              okf.py + okfkit/ — the deterministic toolkit
 bin/okf                   CLI wrapper
 install.sh                installer for Cursor, Codex and other hosts

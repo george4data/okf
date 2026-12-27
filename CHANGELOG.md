@@ -3,6 +3,41 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] — Unreleased
+
+General-purpose: the same OKF v0.3 core for codebases, projects, work logs,
+research, or a domain of your own. Existing bundles need no change; one that
+names no profile is treated as `code`.
+
+### Added
+
+- **Profiles.** `okf init --profile code|project|worklog|research|<file.yaml>`,
+  repeatable to combine. A profile is a YAML file naming types, folders and
+  `x-okf-*` fields; a custom one is copied into the bundle.
+- `okf profile [name]`: list profiles, or show one's types and fields.
+- **Bundles outside a repo.** `init` records the repo in `x-okf-repo`, so
+  commands work from any directory. A bundle about no repo reads no files
+  outside itself.
+- `okf add` picks the folder and file name from the type, puts the date first
+  for things that happened once, and fills in field defaults.
+- `index.md` shows fields such as state, owner and due date.
+- `okf state dirty` reports concepts whose files saved in the bundle changed.
+- A guide per profile in `reference/`.
+
+### Changed
+
+- `SKILL.md` covers what every bundle needs. The codebase workflow moved to
+  `reference/profile-code.md`, and upgrading to `reference/upgrading.md`.
+- `okf init` lists the profile's types. `--bundle` defaults to the current
+  directory when that is a bundle.
+- `okf verify` reports `unreachable`, and leaves stamps alone, when the recorded
+  repo is not on this machine. With `--stamp` it stops if none of the cited files
+  exist under `--repo`, rather than withdrawing every stamp.
+
+### Fixed
+
+- `okf state` counted the bundle's own files as changes to the codebase.
+
 ## [0.3.0] — Unreleased
 
 Makes the core trustworthy: verification that means something, edits that change

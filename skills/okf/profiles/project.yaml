@@ -1,0 +1,85 @@
+name: project
+title: Project tracking
+description: Plans, status, decisions and risks of a project, and how they changed.
+types:
+  Project:
+    folder: projects
+    purpose: The current page of one project; always describes today
+    color: "#0f172a"
+    body: [Goal, Where it stands, What is next, Open questions]
+    fields:
+      x-okf-state: { kind: choice, values: [proposed, active, paused, done, cancelled], default: active, show: true }
+      x-okf-health: { kind: choice, values: [on-track, at-risk, off-track], show: true }
+      x-okf-owner: { kind: actor, show: true }
+      x-okf-due: { kind: date, show: true }
+  Plan:
+    folder: plans
+    purpose: Scope, phases and dates; a replaced plan is deprecated, not edited
+    color: "#6366f1"
+    body: [Scope, Phases, Dependencies, Out of scope]
+    fields:
+      x-okf-owner: { kind: actor, show: true }
+      x-okf-due: { kind: date, show: true }
+  Milestone:
+    folder: plans
+    purpose: One dated outcome that others depend on
+    color: "#3b82f6"
+    fields:
+      x-okf-state: { kind: choice, values: [open, done, missed, cancelled], default: open, show: true }
+      x-okf-owner: { kind: actor, show: true }
+      x-okf-due: { kind: date, required: true, show: true }
+  Status Update:
+    folder: status
+    purpose: What was true on one date; never edited later
+    color: "#0ea5e9"
+    dated: x-okf-date
+    body: [Done, Next, Problems]
+    fields:
+      x-okf-date: { kind: date, required: true, show: true }
+      x-okf-health: { kind: choice, values: [on-track, at-risk, off-track], show: true }
+  Meeting:
+    folder: meetings
+    purpose: What one meeting decided and who agreed to do what; never edited later
+    color: "#14b8a6"
+    dated: x-okf-date
+    body: [Decisions, Actions, Discussion]
+    fields:
+      x-okf-date: { kind: date, required: true, show: true }
+      x-okf-attendees: { kind: actors }
+  Task:
+    folder: tasks
+    purpose: One thing somebody has to do or follow up
+    color: "#f59e0b"
+    body: [What, Latest, Done when]
+    fields:
+      x-okf-state: { kind: choice, values: [open, waiting, blocked, done, cancelled], default: open, show: true }
+      x-okf-owner: { kind: actor, show: true }
+      x-okf-waiting-on: { kind: actor, show: true }
+      x-okf-due: { kind: date, show: true }
+  Decision:
+    folder: decisions
+    purpose: What was chosen, what was rejected, and why
+    color: "#ef4444"
+    body: [Decision, Context, Alternatives rejected, Consequences]
+    fields:
+      x-okf-date: { kind: date, show: true }
+      x-okf-owner: { kind: actor }
+  Risk:
+    folder: risks
+    purpose: What could go wrong, and what is being done about it
+    color: "#db2777"
+    body: [Risk, Effect, Mitigation]
+    fields:
+      x-okf-state: { kind: choice, values: [open, mitigated, accepted, closed, happened], default: open, show: true }
+      x-okf-severity: { kind: choice, values: [low, medium, high], show: true }
+      x-okf-owner: { kind: actor, show: true }
+  Person:
+    folder: people
+    purpose: Who somebody is in this work - role, team, what they own
+    color: "#84cc16"
+    fields:
+      x-okf-actor: { kind: actor }
+  Reference:
+    folder: references
+    purpose: A document or system that others cite
+    color: "#64748b"

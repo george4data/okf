@@ -260,7 +260,7 @@ def _save(doc: Document, fm: dict[str, Any], body: str, rel: str,
         ))
 
 
-def _label_code_sources(bundle_root: Path, repo_root: Path,
+def _label_code_sources(bundle_root: Path, repo_root: Path | None,
                         dry_run: bool) -> tuple[list[Change], list[ReviewItem]]:
     """Rewrite bare repo paths in `sources[].resource` as `repo:<path>`.
 
@@ -803,7 +803,7 @@ def upgrade(
     finish: bool = True,
     log: bool = True,
     metadata: dict[str, Any] | None = None,
-    repo_root: Path = Path("."),
+    repo_root: Path | None = Path("."),
 ) -> dict[str, Any]:
     """Plan or apply an OKF version upgrade on `bundle_root`."""
     bundle_root = Path(bundle_root)
@@ -843,7 +843,7 @@ def upgrade(
         )
         all_changes.extend(ch)
 
-    ch, rev = _label_code_sources(bundle_root, Path(repo_root), dry_run)
+    ch, rev = _label_code_sources(bundle_root, repo_root, dry_run)
     labelled = len(ch)
     all_changes.extend(ch)
     all_reviews.extend(rev)

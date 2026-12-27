@@ -25,8 +25,9 @@ class Located:
     legacy: bool = False      # a bare repo path, which other consumers misread
 
 
-def locate(raw: str, *, doc_id: str, bundle: Path, repo: Path,
+def locate(raw: str, *, doc_id: str, bundle: Path, repo: Path | None,
            ids: set[str], root_fallback: bool = False) -> Located:
+    """Classify `raw`. With no `repo`, a repo file is recognized but has no `path`."""
     raw = str(raw or "").strip()
     if not raw:
         return Located("empty", "no resource")
@@ -37,6 +38,8 @@ def locate(raw: str, *, doc_id: str, bundle: Path, repo: Path,
         rel = code_path(raw)
         if rel is None:
             return Located("external", "named repositories are not checked")
+        if repo is None:
+            return Located("repo", "no repo to check against", rel=rel, frag=frag)
         target = repo / rel
         if not is_within_root(target, repo):
             return Located("descriptor", "path outside the repo root, not checked")
@@ -56,8 +59,8 @@ def locate(raw: str, *, doc_id: str, bundle: Path, repo: Path,
         if is_within_root(target, bundle) and target.exists():
             return Located("asset", "bundle asset", path=target, frag=frag)
         # Older bundles also wrote repo files as `/apps/main.dart`.
-        target = repo / path.lstrip("/")
-        if path.strip("/") and is_within_root(target, repo) and target.exists():
+        target = (repo or bundle) / path.lstrip("/")
+        if repo is not None and path.strip("/") and is_within_root(target, repo) and target.exists():
             return Located("repo", path=target, rel=path.lstrip("/"), frag=frag, legacy=True)
         return Located("descriptor", "not found in the bundle")
 
@@ -66,14 +69,17 @@ def locate(raw: str, *, doc_id: str, bundle: Path, repo: Path,
     if beside.exists() and path:
         if is_within_root(beside, bundle):
             return Located("asset", "bundle asset", path=beside, frag=frag)
-        if is_within_root(beside, repo):
+        if repo is not None and is_within_root(beside, repo):
             rel = beside.resolve().relative_to(repo.resolve()).as_posix()
             return Located("repo", path=beside, rel=rel, frag=frag)
 
     # Bundles written before 0.3.0 of this skill used bare repo paths.
-    target = repo / path
-    if not is_within_root(target, repo):
+    if ".." in Path(path).parts:
+        return Located("descriptor", "path outside the bundle, not checked")
+    target = None if repo is None else repo / path
+    if target is not None and not is_within_root(target, repo):
         return Located("descriptor", "path outside the repo root, not checked")
-    if not target.exists() and not ("/" in path or "." in path or _LINES_RE.match(frag)):
+    if (target is None or not target.exists()) and not ("/" in path or "." in path or _LINES_RE.match(frag)):
         return Located("descriptor", "scope descriptor, not checkable")
-    return Located("repo", path=target, rel=path, frag=frag, legacy=True)
+    return Located("repo", "" if repo else "no repo to check against",
+                   path=target, rel=path, frag=frag, legacy=True)

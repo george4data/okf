@@ -1,4 +1,4 @@
-# Authoring brief
+# Authoring brief (codebase bundles)
 
 Hand this to each subagent that writes one concept, together with:
 

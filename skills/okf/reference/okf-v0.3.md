@@ -114,7 +114,7 @@ Sessions are signed cookies, not server state.[^session-impl]
 ### §5.2 `generated` and `verified`
 
 ```yaml
-generated: { by: okf-skill/0.3, at: "2026-08-17T09:00:00Z" }
+generated: { by: okf-skill/0.4, at: "2026-08-17T09:00:00Z" }
 verified:
   - { by: "process:okf-verify/0.3", at: "2026-08-17T09:05:00Z" }
   - { by: "human:dana", at: "2026-08-18T10:00:00Z" }
@@ -180,7 +180,7 @@ instructions, and code (convention only, not a requirement).
 
 Applies to `generated.by`, `verified[].by`, and `sources[].author`:
 
-- `<producer>/<version>` for agents and tools — `okf-skill/0.3`
+- `<producer>/<version>` for agents and tools — `okf-skill/0.4`
 - `<scheme>:<id>` for other actors:
   - `human:<id>` — a person (the **only** scheme granting `human-reviewed`)
   - `team:<id>` — a group (`verified` by `team:` yields `machine-confirmed`)

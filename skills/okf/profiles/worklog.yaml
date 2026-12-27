@@ -1,0 +1,15 @@
+name: worklog
+title: Work log
+description: Tasks and follow-ups drawn from email, chat and meetings.
+extends: project
+omit: [Plan, Milestone, Status Update, Risk]
+types:
+  Conversation:
+    folder: conversations
+    purpose: The outcome of one email thread or chat; a summary, not the messages
+    color: "#8b5cf6"
+    dated: x-okf-date
+    body: [Outcome, Open points]
+    fields:
+      x-okf-date: { kind: date, required: true, show: true }
+      x-okf-participants: { kind: actors }

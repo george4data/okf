@@ -1,0 +1,49 @@
+name: research
+title: Research
+description: Questions, the sources read, what they show, and what is still open.
+types:
+  Question:
+    folder: questions
+    purpose: One thing to find out, and the best answer so far
+    color: "#0f172a"
+    body: [Question, Answer so far, What would settle it]
+    fields:
+      x-okf-state: { kind: choice, values: [open, answered, dropped], default: open, show: true }
+      x-okf-owner: { kind: actor, show: true }
+  Finding:
+    folder: findings
+    purpose: One claim the evidence supports, with its limits
+    color: "#10b981"
+    body: [Finding, Evidence, Limits]
+    fields:
+      x-okf-confidence: { kind: choice, values: [low, medium, high], show: true }
+  Source Note:
+    folder: sources
+    purpose: What one paper, page or interview says, separate from what we think
+    color: "#3b82f6"
+    body: [What it says, How it was done, Our view]
+    fields:
+      x-okf-date: { kind: date, show: true }
+  Experiment:
+    folder: experiments
+    purpose: What was tried on one date, and the result; never edited later
+    color: "#f59e0b"
+    dated: x-okf-date
+    body: [Setup, Result, What it means]
+    fields:
+      x-okf-date: { kind: date, required: true, show: true }
+  Term:
+    folder: terms
+    purpose: What a word means here
+    color: "#84cc16"
+  Decision:
+    folder: decisions
+    purpose: What was chosen, what was rejected, and why
+    color: "#ef4444"
+    body: [Decision, Context, Alternatives rejected, Consequences]
+    fields:
+      x-okf-date: { kind: date, show: true }
+  Reference:
+    folder: references
+    purpose: A document that others cite
+    color: "#64748b"
