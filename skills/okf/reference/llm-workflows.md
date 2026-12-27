@@ -37,14 +37,15 @@ of acceptance when available. Omit sections with no useful supported content.
 
 ## Prepare context for a task
 
-1. Run `context --query "<task>"` for lexical retrieval. It reads current concept
-   files, not a cached graph. Complete Markdown preserves citations, caveats and
+1. Run `context --query "<task>"`. It ranks by words, with rare words counting for
+   more, and reads current concept files, not a cached graph. Complete Markdown preserves citations, caveats and
    producer extensions. The relevance number is not a credibility score.
 2. Inspect `omitted` and `matched`; increase the character budget or narrow the
-   query when needed. This is keyword matching, not semantic search. Malformed
+   query when needed. `unmatched_words` shows which words no concept uses. This is
+   word matching, not semantic search. Malformed
    concepts are skipped by the shared reader: run `validate` to diagnose them.
-3. Use `graph.json` to find prerequisites and affected dependents, and open the
-   relevant linked documents. Retrieval does not automatically expand neighbors.
+3. Add `--linked N`, or use `graph.json`, to find prerequisites and affected
+   dependents. Without it, only the concepts that match are returned.
 4. Check `state dirty` and `verify` without stamping. `stale` reflects
    `stale_after` in UTC (a malformed `stale_after` is never treated as fresh),
    not live source drift. Under OKF v0.3 §5.3, trust tiers consider only

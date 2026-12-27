@@ -71,6 +71,8 @@ where. Run inside a bundle, or pass `--bundle <dir>`.
 | `since` | What was added, changed or closed since a date |
 | `verify` | Re-check sources; stamp or flag. No authoring |
 | `context` | Retrieve complete concepts for a task as budgeted JSON |
+| `pointer` | Tell agents the bundle exists, with a short note in `AGENTS.md` |
+| `eval` | Check a set of questions, with and without the bundle: [evaluating.md](reference/evaluating.md) |
 | `diagrams` | Audit Mermaid fences and run `mermaid-design` checks |
 | `upgrade` | Migrate from an older OKF version: [upgrading.md](reference/upgrading.md) |
 | `viz` | Rebuild `graph.json`, `viz.html` and the indexes only |
@@ -93,6 +95,10 @@ python3 "$OKF" log --bundle <dir> --kind Creation --message "..."
 regenerates every `index.md`, `graph.json` and `viz.html`, records state, and
 checks conformance; resolve any error before reporting done. Then report what was
 added or changed, what could not be verified, and what you left out.
+
+Agents often do not look for a bundle they were not told about. After creating
+one, offer to run `okf pointer --file AGENTS.md` where they work. It adds a short
+marked block and leaves the rest of the file alone. Do not add it unasked.
 
 ## Writing concepts
 
@@ -195,8 +201,14 @@ python3 "$OKF" context --bundle <dir> --query "<task>" --max-chars 24000
 
 This prints JSON with complete concepts, their sources, trust tier and
 `stale_state`, and the ids it omitted. The budget counts characters, not tokens.
-It matches keywords, so no match does not prove that the knowledge is missing:
-try synonyms, then the indexes.
+
+- `--linked 3` adds concepts linked with the matches. Use it for questions about
+  how things fit together.
+- `--type`, `--tag`, `--owner`, `--state`, `--since` and `--until` filter. With a
+  filter, `--query` may be left out, and the newest come first.
+- It matches words, not meanings. `unmatched_words` lists what no concept uses:
+  try synonyms for those, then the indexes. If it is still not there, say that
+  the bundle does not cover it, and check the source. Do not fill the gap.
 
 To explore, read `graph.json`, never `viz.html`: it has the whole topology in an
 `adjacency` map of `"<kind>:<concept id>"` edges. Then open only what you need.

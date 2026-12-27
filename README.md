@@ -315,6 +315,8 @@ okf due        what is late, due soon, waiting, or due for a second look
 okf since      what was added, changed or closed since a date
 okf skeleton   compress source for an authoring agent: signatures, not bodies
 okf context    retrieve task-relevant concepts as budgeted JSON
+okf pointer    tell agents the bundle exists, in AGENTS.md
+okf eval       check a set of questions with and without the bundle
 okf index      regenerate index.md at every level
 okf graph      build graph.json + viz.html
 okf verify     check every source still says what it said (--stamp, --accept <id>)
@@ -406,11 +408,17 @@ The JSON contains complete concept Markdown (including provenance), `status`,
 `stale` / `stale_state` (malformed `stale_after` is never treated as fresh),
 current trust tiers (`verified.at >= generated.at`), and omitted ids. The
 budget counts source characters, excluding JSON overhead; it is not a token
-limit. Retrieval is local keyword matching, excludes `deprecated` and unknown
+limit. Retrieval is local word matching (BM25), excludes `deprecated` and unknown
 statuses by default (following `superseded_by` to current replacements when
-present), and does not perform live verification or automatic graph expansion.
-Use `--include-deprecated` for historical investigation. Empty results call for
-alternate terms or index review.
+present), and does not perform live verification. `--linked N` adds concepts that
+the matches link with; `--type`, `--tag`, `--owner`, `--state`, `--since` and
+`--until` filter. `unmatched_words` names the words nothing matched. Use
+`--include-deprecated` for historical investigation.
+
+`okf pointer --file AGENTS.md` adds a short marked note so that agents know the
+bundle exists. `okf eval` checks a set of your own questions: whether the right
+concept is found, and whether answers improve
+([how](skills/okf/reference/evaluating.md)).
 
 The [workflow guide](skills/okf/reference/llm-workflows.md) explains how to capture
 facts, inferences, proposals and unknowns; handle conflicting sources; describe

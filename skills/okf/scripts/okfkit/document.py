@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover
 from . import yamlsrc
 
 OKF_VERSION = "0.3"
-TOOL_ACTOR = "okf-skill/0.5"
+TOOL_ACTOR = "okf-skill/0.6"
 DELIM = "---"
 RESERVED = {"index.md", "log.md"}
 
@@ -585,6 +585,19 @@ def iter_concepts(root: Path):
         if not doc.is_concept():
             continue
         yield concept_id(md, root), doc
+
+
+def unparseable(root: Path) -> list[str]:
+    """Files that `iter_concepts` leaves out because their frontmatter is broken."""
+    root = Path(root)
+    out = []
+    for md in iter_markdown_files(root):
+        if md.name not in RESERVED:
+            try:
+                Document.load(md)
+            except (OKFError, OSError, UnicodeDecodeError):
+                out.append(md.relative_to(root).as_posix())
+    return sorted(out)
 
 
 def utc_now() -> str:

@@ -16,6 +16,8 @@ regex, a parser or git can answer is answered here instead.
   okf due       what is late, due soon, waiting, or due for a second look
   okf since     what was added, changed or closed since a date
   okf context   retrieve complete concepts as budgeted JSON
+  okf pointer   tell agents the bundle exists, in AGENTS.md
+  okf eval      check a set of questions with and without the bundle
   okf index     regenerate index.md at every level (§8)
   okf graph     build graph.json + viz.html
   okf verify    cross-check source anchors against the code (§5.2)
@@ -45,7 +47,9 @@ from okfkit import graph as graph_mod          # noqa: E402
 from okfkit import index as index_mod          # noqa: E402
 from okfkit import capture as capture_mod      # noqa: E402
 from okfkit import due as due_mod              # noqa: E402
+from okfkit import evaluate as eval_mod        # noqa: E402
 from okfkit import history as history_mod      # noqa: E402
+from okfkit import pointer as pointer_mod      # noqa: E402
 from okfkit import profiles as profiles_mod    # noqa: E402
 from okfkit import scan as scan_mod            # noqa: E402
 from okfkit import skeleton as skel_mod        # noqa: E402
@@ -682,7 +686,9 @@ def cmd_due(a: argparse.Namespace) -> int:
                 more = [f"recheck: {r['recheck']}"] if group in ("recheck", "unreadable") and r["recheck"] else []
                 print(f"  {r['title']}  [{', '.join(r['labels'] + more)}]\n    {r['id']}")
     if not any(got[g] for g in titles):
-        print("\nnothing needs attention")
+        print("\nnothing needs attention" + (" in the files that could be read" if got["broken_files"] else ""))
+    if got["broken_files"]:
+        print(f"\ncould not read, so not listed (run `okf validate`): {', '.join(got['broken_files'])}")
     if not a.all and (got["later"] or got["undated"]):
         print(f"\nalso open: {len(got['later'])} due later, {len(got['undated'])} with no due date (--all)")
     return 0
@@ -750,14 +756,59 @@ def cmd_finish(a: argparse.Namespace) -> int:
 
 def cmd_context(a: argparse.Namespace) -> int:
     try:
-        result = context_mod.pack(Path(a.bundle), a.query, limit=a.limit,
+        result = context_mod.pack(Path(a.bundle), a.query or "", limit=a.limit,
                                   max_chars=a.max_chars,
-                                  include_deprecated=a.include_deprecated)
+                                  include_deprecated=a.include_deprecated, linked=a.linked,
+                                  types=a.type, tags=a.tag, owner=a.owner or "", state=a.state or "",
+                                  since=a.since or "", until=a.until or "")
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     _out(result, True)
     return 0
+
+
+def cmd_pointer(a: argparse.Namespace) -> int:
+    if not a.file:
+        print(pointer_mod.block(Path(a.bundle), Path(".")))
+        return 0
+    print(f"{pointer_mod.write(Path(a.bundle), Path(a.file))} {a.file}")
+    return 0
+
+
+def cmd_eval(a: argparse.Namespace) -> int:
+    bundle = Path(a.bundle)
+    if not bundle.is_dir():
+        raise OKFError(f"no bundle at {bundle}")
+    questions = eval_mod.load(Path(a.questions) if a.questions else bundle / eval_mod.DEFAULT)
+    if a.export:
+        _out(eval_mod.export(bundle, questions, limit=a.limit), True)
+        return 0
+    if a.answers:
+        try:
+            answers = json.loads(_read_arg(a.answers))
+        except json.JSONDecodeError as exc:
+            raise OKFError(f"--answers is not valid JSON: {exc}") from exc
+        got = eval_mod.score(questions, answers)
+        if a.json:
+            _out(got, True)
+            return 0
+        arms = [arm for arm in eval_mod.ARMS if arm in got["totals"]]
+        print(f"{'question':<28}" + "".join(f"{arm + ' bundle':<18}" for arm in arms))
+        for r in got["rows"]:
+            print(f"{r['id']:<28}" + "".join(f"{r[arm]:<18}" for arm in arms))
+        print(f"{'right':<28}" + "".join(f"{got['totals'][arm]['right']} of {got['asked']:<13}" for arm in arms))
+        return 0
+    got = eval_mod.retrieval(bundle, questions, limit=a.limit)
+    if a.json:
+        _out(got, True)
+    else:
+        print(f"found       {got['found']} of {got['asked']} in the first {a.limit}, "
+              f"{got['first']} of them first")
+        for r in got["rows"]:
+            for c in r["missing"]:
+                print(f"  missed    {r['id']}: {c}" + ("  (not in this bundle)" if c in r["not_in_bundle"] else ""))
+    return 0 if got["found"] == got["asked"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -825,12 +876,34 @@ def main(argv: list[str] | None = None) -> int:
 
     sp = sub.add_parser("context", help="retrieve complete concepts as context JSON")
     common(sp, repo=False)
-    sp.add_argument("--query", required=True)
+    sp.add_argument("--query", help="what you want to know; may be left out if you filter")
     sp.add_argument("--limit", type=int, default=8)
+    sp.add_argument("--linked", type=int, default=0, metavar="N",
+                    help="also add up to N concepts linked with the matches")
+    sp.add_argument("--type", action="append", default=[], help="only this type (repeatable)")
+    sp.add_argument("--tag", action="append", default=[], help="only with this tag (repeat for all of them)")
+    sp.add_argument("--owner", help="only what this person owns")
+    sp.add_argument("--state", help="only in this x-okf-state, such as waiting")
+    sp.add_argument("--since", help="only dated on or after YYYY-MM-DD")
+    sp.add_argument("--until", help="only dated on or before YYYY-MM-DD")
     sp.add_argument("--max-chars", type=int, default=24000,
                     help="source Markdown character budget; excludes JSON envelope")
     sp.add_argument("--include-deprecated", action="store_true")
     sp.set_defaults(func=cmd_context)
+
+    sp = sub.add_parser("pointer", help="tell agents the bundle exists, in AGENTS.md")
+    common(sp, repo=False)
+    sp.add_argument("--file", help="write it here, such as AGENTS.md (default: only print it)")
+    sp.set_defaults(func=cmd_pointer)
+
+    sp = sub.add_parser("eval", help="check a set of questions: is the right concept found, and does it help?")
+    common(sp, repo=False)
+    sp.add_argument("--questions", help=f"YAML or JSON file (default: <bundle>/{eval_mod.DEFAULT})")
+    sp.add_argument("--limit", type=int, default=8)
+    which = sp.add_mutually_exclusive_group()
+    which.add_argument("--export", action="store_true", help="print prompts, with and without the bundle")
+    which.add_argument("--answers", help='score answers: JSON {"with": {id: text}, "without": {id: text}}')
+    sp.set_defaults(func=cmd_eval)
 
     def writing(sp):
         common(sp)

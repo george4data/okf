@@ -6,7 +6,7 @@ import datetime as _dt
 from pathlib import Path
 from typing import Any
 
-from .document import is_current_status, iter_concepts, parse_timestamp, stale_state
+from .document import is_current_status, iter_concepts, parse_timestamp, stale_state, unparseable
 from .profiles import is_closed, shown, types_of
 
 GROUPS = ("overdue", "soon", "waiting", "recheck", "unreadable", "later", "undated")
@@ -64,4 +64,4 @@ def collect(bundle: Path, *, today: _dt.date | None = None, days: int = 7, owner
             "labels": shown(kind, fm)})
     for rows in out.values():
         rows.sort(key=lambda r: (r["due"] or r["recheck"] or "9999", r["id"]))
-    return {"today": today.isoformat(), "days": days, **out}
+    return {"today": today.isoformat(), "days": days, **out, "broken_files": unparseable(bundle)}

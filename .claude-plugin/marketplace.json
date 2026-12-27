@@ -9,7 +9,7 @@
     {
       "name": "okf",
       "description": "Capture knowledge as Open Knowledge Format (OKF v0.3) bundles: linked markdown concepts with sources, for a codebase, a project, a work log, research or a custom domain — re-checkable, kept in git, with a graph.json for agents and a viz.html for humans.",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "author": {
         "name": "George Pulinattu",
         "url": "https://github.com/george4data"

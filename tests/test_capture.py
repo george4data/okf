@@ -231,6 +231,14 @@ class DueTests(Base):
         self.assertIn("also open: 1 due later, 1 with no due date", out)
         self.cli("due", "--today", "tomorrow", code=2)
 
+    def test_a_broken_file_is_reported_not_skipped_in_silence(self):
+        (self.bundle / "tasks").mkdir()
+        (self.bundle / "tasks/bad.md").write_text("---\ntype: Task\ntitle: [oops\n---\n", encoding="utf-8")
+        out = self.cli("due")
+        self.assertIn("in the files that could be read", out)
+        self.assertIn("tasks/bad.md", out)
+        self.assertEqual(json.loads(self.cli("context", "--query", "oops"))["broken_files"], ["tasks/bad.md"])
+
     def test_due_date_is_a_calendar_day(self):
         self.make("Evening", due="2026-12-10T23:30:00-08:00")      # already the 11th in UTC
         self.assertEqual(len(due.collect(self.bundle, today=TODAY + dt.timedelta(1))["overdue"]), 1)

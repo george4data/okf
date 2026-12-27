@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] — Unreleased
+
+Retrieval: find the right concept, and find out whether it helped.
+
+### Added
+
+- `okf context --linked N` adds concepts linked with the matches.
+- `okf context` filters: `--type`, `--tag`, `--owner`, `--state`, `--since` and
+  `--until`. With a filter, `--query` is optional.
+- `okf context` reports `matched_words` and `unmatched_words`, and says what to do
+  when nothing matches.
+- `okf pointer`: a short marked note in `AGENTS.md` that a bundle exists.
+- `okf eval`: check whether `context` finds the expected concepts, export prompts
+  with and without the bundle, and score the answers.
+
+### Changed
+
+- `okf context` ranks with BM25 instead of counting shared words, so common words
+  no longer decide. It joins simple word forms (`sessions`, `session`) and the
+  parts of code names (`create_session`). `relevance` is now a decimal.
+
 ## [0.5.0] — Unreleased
 
 Capture and follow-up: turn messages and notes into concepts, and see what needs
